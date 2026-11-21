@@ -44,6 +44,9 @@ var (
 	// Upgrade test flags
 	upgradeNewImageTag  string
 	upgradeNewImageRepo string
+
+	workloadIAMAllowedRoleARN string
+	workloadIAMDeniedRoleARN  string
 )
 
 func init() {
@@ -86,6 +89,8 @@ func init() {
 	flag.StringVar(&EndpointIAMServiceSuffix, "endpoint-iam-service-suffix", "endpoint", "suffix of the endpoint IAM services (elasticfilesystem-<suffix>, s3files-<suffix>) in the policies of the file systems the endpoint tests create")
 	flag.StringVar(&upgradeNewImageTag, "upgrade-new-image-tag", "", "image tag of the new driver version for upgrade tests")
 	flag.StringVar(&upgradeNewImageRepo, "upgrade-new-image-repo", "", "image repository of the new driver version for upgrade tests (defaults to upgrade-old-image-repo)")
+	flag.StringVar(&workloadIAMAllowedRoleARN, "workload-iam-allowed-role-arn", "", "role that trusts the test service account and can mount the EFS file system")
+	flag.StringVar(&workloadIAMDeniedRoleARN, "workload-iam-denied-role-arn", "", "role that trusts the test service account and is denied by the EFS file system policy")
 	flag.Parse()
 
 	var err error
