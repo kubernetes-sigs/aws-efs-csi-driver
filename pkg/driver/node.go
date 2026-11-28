@@ -181,9 +181,11 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 			mountOptions = append(mountOptions, MountTargetIp+"="+v)
 		case MountTargetIpMap:
 			// Parse the AZ→IP map passed from the controller and select the mount target
-			// IP for this node's AZ. The map is keyed by AZ ID; maps created by older
-			// driver versions are keyed by AZ name, so fall back to the node's AZ name.
-			// If no mount target exists in this AZ, fall back to the first AZ in sorted order.
+			// IP for this node's AZ. The controller writes each mount target under its AZ ID
+			// and its AZ name; maps created by older driver versions only have AZ name keys.
+			// Look up the node's AZ ID first, then its AZ name (nodes without an AZ ID and
+			// legacy maps). If no mount target exists in this AZ, fall back to the first AZ
+			// in sorted order.
 			var ipMap map[string]string
 			if err := json.Unmarshal([]byte(v), &ipMap); err != nil {
 				return nil, status.Errorf(codes.InvalidArgument, "Failed to parse %s: %v", MountTargetIpMap, err)
@@ -1014,8 +1016,9 @@ func getVolumeAttachLimit(volumeAttachLimitOptIn bool, volumeAttachLimit int64) 
 }
 
 // selectMountTargetIPFromMap returns the mount target IP for the node's AZ from an AZ→IP map.
-// Lookup order: node AZ ID, node AZ name (maps created by older driver versions), then the
-// first key in sorted order so the fallback is deterministic. Returns "" if the map is empty.
+// Lookup order: node AZ ID, node AZ name (nodes without an AZ ID and maps created by older
+// driver versions, which only have AZ name keys), then the first key in sorted order so the
+// fallback is deterministic. Returns "" if the map is empty.
 func selectMountTargetIPFromMap(ipMap map[string]string, m cloud.MetadataService) string {
 	nodeAZId := m.GetAvailabilityZoneId()
 	nodeAZ := m.GetAvailabilityZone()
