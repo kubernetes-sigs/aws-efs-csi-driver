@@ -2072,6 +2072,23 @@ func TestNodePublishVolumeMountTargetIpMap(t *testing.T) {
 			expectedIP: "10.0.2.1",
 		},
 		{
+			// Map written by the controller with both AZ ID and AZ name keys. In the EFS
+			// account us-east-1a is use1-az1, but the node's us-east-1a is use1-az2.
+			name:       "map keyed by AZ ID and AZ name: node AZ ID wins over its AZ name",
+			nodeAZ:     "us-east-1a",
+			nodeAZId:   "use1-az2",
+			ipMapJSON:  `{"use1-az1":"10.0.1.10","us-east-1a":"10.0.1.10","use1-az2":"10.0.2.10","us-east-1b":"10.0.2.10"}`,
+			expectedIP: "10.0.2.10",
+		},
+		{
+			// ECS, missing topology.k8s.aws/zone-id label or IMDS read failure.
+			name:       "map keyed by AZ ID and AZ name: node without AZ ID matches by AZ name",
+			nodeAZ:     "us-east-1b",
+			nodeAZId:   "",
+			ipMapJSON:  `{"use1-az1":"10.0.1.10","us-east-1a":"10.0.1.10","use1-az2":"10.0.2.10","us-east-1b":"10.0.2.10"}`,
+			expectedIP: "10.0.2.10",
+		},
+		{
 			name:       "node AZ not in map falls back to the first AZ in sorted order",
 			nodeAZ:     "us-west-2d",
 			nodeAZId:   "usw2-az4",
@@ -2884,6 +2901,28 @@ func TestSelectMountTargetIPFromMap(t *testing.T) {
 			nodeAZId:   "usw2-az4",
 			ipMap:      map[string]string{"usw2-az3": "10.0.3.1", "usw2-az2": "10.0.2.1", "usw2-az1": "10.0.1.1"},
 			expectedIP: "10.0.1.1",
+		},
+		{
+			name:       "node without AZ ID matches AZ name in map keyed by AZ ID and AZ name",
+			nodeAZ:     "us-west-2b",
+			nodeAZId:   "",
+			ipMap:      map[string]string{"usw2-az1": "10.0.1.1", "us-west-2a": "10.0.1.1", "usw2-az2": "10.0.2.1", "us-west-2b": "10.0.2.1"},
+			expectedIP: "10.0.2.1",
+		},
+		{
+			name:       "node without AZ ID matches legacy map keyed only by AZ name",
+			nodeAZ:     "us-west-2b",
+			nodeAZId:   "",
+			ipMap:      map[string]string{"us-west-2a": "10.0.1.1", "us-west-2b": "10.0.2.1"},
+			expectedIP: "10.0.2.1",
+		},
+		{
+			// An empty node AZ ID must not match an empty key.
+			name:       "node without AZ ID does not match an empty key",
+			nodeAZ:     "us-west-2b",
+			nodeAZId:   "",
+			ipMap:      map[string]string{"": "10.0.9.9", "us-west-2b": "10.0.2.1"},
+			expectedIP: "10.0.2.1",
 		},
 	}
 

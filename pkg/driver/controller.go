@@ -831,17 +831,25 @@ func createListOfVariableSubstitutions(volumeParams map[string]string) []string 
 	return variableSubstitutions
 }
 
-// buildMountTargetIPMap fetches all available mount targets and returns a JSON-encoded AZ ID→IP map.
-// The map is keyed by AZ ID because AZ names map to different physical AZs in different AWS
-// accounts, while AZ IDs are consistent across accounts (cross-account mounts).
+// buildMountTargetIPMap fetches all available mount targets and returns a JSON-encoded AZ→IP map.
+// Each mount target is written under both its AZ ID and its AZ name (the two formats cannot
+// collide). Nodes look up their AZ ID first because AZ names map to different physical AZs in
+// different AWS accounts, while AZ IDs are consistent across accounts (cross-account mounts).
+// The AZ name keys keep nodes without an AZ ID, and nodes running older driver versions that
+// only look up by AZ name, on the same behavior as before.
 func buildMountTargetIPMap(ctx context.Context, c cloud.Cloud, fileSystemId string) (string, error) {
 	mountTargets, err := c.DescribeAvailableMountTargets(ctx, fileSystemId)
 	if err != nil {
 		return "", err
 	}
-	ipMap := make(map[string]string, len(mountTargets))
+	ipMap := make(map[string]string, 2*len(mountTargets))
 	for _, mt := range mountTargets {
-		ipMap[mt.AZId] = mt.IPAddress
+		if mt.AZId != "" {
+			ipMap[mt.AZId] = mt.IPAddress
+		}
+		if mt.AZName != "" {
+			ipMap[mt.AZName] = mt.IPAddress
+		}
 	}
 	jsonBytes, err := json.Marshal(ipMap)
 	if err != nil {
