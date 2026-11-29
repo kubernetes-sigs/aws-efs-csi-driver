@@ -63,6 +63,10 @@ type Driver struct {
 	unmountTimeout           time.Duration
 	// metaDir is bind-mounted to /var/lib/kubelet/plugins/efs.csi.aws.com/mounts on the host.
 	metaDir string
+	// newCloud creates the AWS clients for a provisioner call that needs a role
+	// (awsRoleArn) or a Region other than the driver's own. Nil means
+	// cloud.NewCloudInRegion; tests replace it.
+	newCloud func(roleArn, externalId, region string, adaptiveRetryMode bool) (cloud.Cloud, error)
 }
 
 func NewDriver(options *Options, efsUtilsCfgPath string) *Driver {

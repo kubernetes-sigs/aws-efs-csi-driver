@@ -4655,6 +4655,54 @@ func TestDeleteVolume(t *testing.T) {
 			},
 		},
 		{
+			// An ARN volume ID takes the same path as a bare ID; the cleanup mount
+			// uses the ARN as the device.
+			name: "Success: Volume ID with a file system ARN is deleted like a bare ID",
+			testFunc: func(t *testing.T) {
+				mockCtl := gomock.NewController(t)
+				mockCloud := mocks.NewMockCloud(mockCtl)
+				mockMounter := mocks.NewMockMounter(mockCtl)
+
+				driver := &Driver{
+					endpoint:                 endpoint,
+					cloud:                    mockCloud,
+					mounter:                  mockMounter,
+					gidAllocator:             NewGidAllocator(),
+					lockManager:              NewLockManagerMap(),
+					deleteAccessPointRootDir: true,
+				}
+
+				// Same Region as the driver, so the driver's own clients are used.
+				fsArn := "arn:aws:elasticfilesystem:us-east-1:111122223333:file-system/" + fsId
+				req := &csi.DeleteVolumeRequest{
+					VolumeId: fsArn + "::" + apId,
+				}
+				mockCloud.EXPECT().GetMetadata().Return(&mockMetadata{}).AnyTimes()
+
+				accessPoint := &cloud.AccessPoint{
+					AccessPointId:      apId,
+					FileSystemId:       fsId,
+					AccessPointRootDir: "/testDir",
+				}
+				dirPresent := mocks.NewMockFileInfo("testFile", 0, 0755, time.Now(), true, nil)
+
+				ctx := context.Background()
+				mockMounter.EXPECT().MakeDir(gomock.Any()).Return(nil)
+				mockMounter.EXPECT().IsLikelyNotMountPoint(gomock.Any()).Return(true, nil)
+				mockMounter.EXPECT().Mount(gomock.Eq(fsArn), gomock.Any(), gomock.Eq("efs"), gomock.Any()).Return(nil)
+				mockMounter.EXPECT().Stat(gomock.Any()).Return(dirPresent, nil)
+				mockMounter.EXPECT().Unmount(gomock.Any()).Return(nil)
+				mockCloud.EXPECT().DescribeAccessPoint(gomock.Eq(ctx), gomock.Eq(apId), gomock.Eq(fsId), gomock.Eq(util.FileSystemTypeEFS)).Return(accessPoint, nil)
+				mockCloud.EXPECT().DeleteAccessPoint(gomock.Eq(ctx), gomock.Eq(apId), gomock.Eq(util.FileSystemTypeEFS)).Return(nil)
+
+				_, err := driver.DeleteVolume(ctx, req)
+				if err != nil {
+					t.Fatalf("Delete Volume failed: %v", err)
+				}
+				mockCtl.Finish()
+			},
+		},
+		{
 			name: "Success: Normal flow with deleteAccessPointRootDir",
 			testFunc: func(t *testing.T) {
 				mockCtl := gomock.NewController(t)
@@ -6137,7 +6185,7 @@ func TestGetCloudCrossAccountDefaults(t *testing.T) {
 
 			// getCloud will fail on NewCloudWithRole for roleArn cases,
 			// so we only test non-roleArn scenarios here.
-			_, _, crossAccountDNS, err := getCloud(tc.secrets, driver)
+			_, _, crossAccountDNS, err := getCloud(tc.secrets, driver, "")
 
 			if tc.expectErr {
 				if err == nil {
@@ -6153,5 +6201,180 @@ func TestGetCloudCrossAccountDefaults(t *testing.T) {
 				t.Errorf("crossAccountDNSEnabled = %v, want %v", crossAccountDNS, tc.expectCrossAccountDNS)
 			}
 		})
+	}
+}
+
+// fakeCloudFactory records the arguments of each driver.newCloud call and
+// returns the given cloud.
+type fakeCloudFactory struct {
+	cloud cloud.Cloud
+	calls [][3]string
+}
+
+func (f *fakeCloudFactory) newCloud(roleArn, externalId, region string, _ bool) (cloud.Cloud, error) {
+	f.calls = append(f.calls, [3]string{roleArn, externalId, region})
+	return f.cloud, nil
+}
+
+func TestCreateVolumeFileSystemArn(t *testing.T) {
+	const (
+		fsId      = "fs-abcd1234"
+		apId      = "fsap-abcd1234"
+		efsArnUse = "arn:aws:elasticfilesystem:us-east-1:111122223333:file-system/" + fsId
+		efsArnUsw = "arn:aws:elasticfilesystem:us-west-2:111122223333:file-system/" + fsId
+		s3fArnUse = "arn:aws:s3files:us-east-1:111122223333:file-system/" + fsId
+		roleArn   = "arn:aws:iam::111122223333:role/provisioner"
+	)
+	volCap := &csi.VolumeCapability{
+		AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER},
+	}
+	testCases := []struct {
+		name         string
+		mode         string
+		fileSystemId string
+		extraParams  map[string]string
+		secrets      map[string]string
+		wantFactory  *[3]string // nil: the driver's own clients are used
+		wantVolumeId string
+		wantErr      string
+	}{
+		{
+			name: "EFS ARN in the driver's Region uses the driver's clients",
+			mode: "efs-ap", fileSystemId: efsArnUse,
+			wantVolumeId: efsArnUse + "::" + apId,
+		},
+		{
+			name: "EFS ARN in another Region creates the access point there",
+			mode: "efs-ap", fileSystemId: efsArnUsw,
+			wantFactory:  &[3]string{"", "", "us-west-2"},
+			wantVolumeId: efsArnUsw + "::" + apId,
+		},
+		{
+			name: "EFS ARN with a role in the file system's account writes no mount target addresses",
+			mode: "efs-ap", fileSystemId: efsArnUse,
+			secrets:      map[string]string{RoleArn: roleArn, ExternalId: "ext"},
+			wantFactory:  &[3]string{roleArn, "ext", "us-east-1"},
+			wantVolumeId: efsArnUse + "::" + apId,
+		},
+		{
+			name: "S3 Files ARN",
+			mode: "s3files-ap", fileSystemId: s3fArnUse,
+			wantVolumeId: "s3files:" + s3fArnUse + "::" + apId,
+		},
+		{name: "zone affinity with an ARN in the driver's Region", mode: "efs-ap", fileSystemId: efsArnUse, extraParams: map[string]string{EnforceZoneAffinity: "true"}, wantErr: "enforceZoneAffinity is not supported with a file system ARN"},
+		{name: "zone affinity with an ARN in another Region", mode: "efs-ap", fileSystemId: efsArnUsw, extraParams: map[string]string{EnforceZoneAffinity: "true"}, wantErr: "enforceZoneAffinity is not supported with a file system ARN"},
+		{name: "zone affinity false with an ARN is allowed", mode: "efs-ap", fileSystemId: efsArnUse, extraParams: map[string]string{EnforceZoneAffinity: "false"}, wantVolumeId: efsArnUse + "::" + apId},
+		{name: "ARN type differs from provisioningMode", mode: "efs-ap", fileSystemId: s3fArnUse, wantErr: "names an s3files file system"},
+		{name: "az with an ARN", mode: "efs-ap", fileSystemId: efsArnUse, extraParams: map[string]string{AzName: "us-east-1a"}, wantErr: "not supported with a file system ARN"},
+		{name: "role in another account", mode: "efs-ap", fileSystemId: efsArnUse, secrets: map[string]string{RoleArn: "arn:aws:iam::444455556666:role/r"}, wantErr: "must be a role in the file system's account 111122223333"},
+		{name: "crossaccount with an ARN", mode: "efs-ap", fileSystemId: efsArnUse, secrets: map[string]string{CrossAccount: "true"}, wantErr: "not supported with a file system ARN"},
+		{name: "malformed ARN", mode: "efs-ap", fileSystemId: "arn:aws:elasticfilesystem:us-east-1:111122223333:access-point/" + apId, wantErr: "Expected a file system ARN"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockCtl := gomock.NewController(t)
+			defer mockCtl.Finish()
+			driverCloud := mocks.NewMockCloud(mockCtl)
+			otherCloud := mocks.NewMockCloud(mockCtl)
+			factory := &fakeCloudFactory{cloud: otherCloud}
+			driverCloud.EXPECT().GetMetadata().Return(&mockMetadata{}).AnyTimes()
+			driver := &Driver{
+				endpoint:     "endpoint",
+				cloud:        driverCloud,
+				gidAllocator: NewGidAllocator(),
+				lockManager:  NewLockManagerMap(),
+				newCloud:     factory.newCloud,
+			}
+			params := map[string]string{ProvisioningMode: tc.mode, FsId: tc.fileSystemId, DirectoryPerms: "700", Uid: "1000", Gid: "1000"}
+			for k, v := range tc.extraParams {
+				params[k] = v
+			}
+			req := &csi.CreateVolumeRequest{
+				Name:               "volumeName",
+				VolumeCapabilities: []*csi.VolumeCapability{volCap},
+				CapacityRange:      &csi.CapacityRange{RequiredBytes: 5 << 30},
+				Parameters:         params,
+				Secrets:            tc.secrets,
+			}
+			if tc.wantErr == "" {
+				used := driverCloud
+				if tc.wantFactory != nil {
+					used = otherCloud
+				}
+				// Only CreateAccessPoint is expected: no mount target lookups.
+				used.EXPECT().CreateAccessPoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ string, opts *cloud.AccessPointOptions, fsType util.FileSystemType) (*cloud.AccessPoint, error) {
+						if opts.FileSystemId != fsId {
+							t.Errorf("CreateAccessPoint file system = %q, want the bare ID %q", opts.FileSystemId, fsId)
+						}
+						return &cloud.AccessPoint{AccessPointId: apId, FileSystemId: fsId}, nil
+					})
+			}
+
+			res, err := driver.CreateVolume(context.Background(), req)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("CreateVolume error = %v, want it to contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateVolume failed: %v", err)
+			}
+			if res.Volume.VolumeId != tc.wantVolumeId {
+				t.Errorf("VolumeId = %q, want %q", res.Volume.VolumeId, tc.wantVolumeId)
+			}
+			if len(res.Volume.VolumeContext) != 0 {
+				t.Errorf("VolumeContext = %v, want none", res.Volume.VolumeContext)
+			}
+			if len(res.Volume.AccessibleTopology) != 0 {
+				t.Errorf("AccessibleTopology = %v, want none", res.Volume.AccessibleTopology)
+			}
+			switch {
+			case tc.wantFactory == nil && len(factory.calls) != 0:
+				t.Errorf("unexpected newCloud calls %v", factory.calls)
+			case tc.wantFactory != nil && (len(factory.calls) != 1 || factory.calls[0] != *tc.wantFactory):
+				t.Errorf("newCloud calls = %v, want [%v]", factory.calls, *tc.wantFactory)
+			}
+			// The volume ID round-trips through the node's parser.
+			if h, err := parseVolumeHandle(res.Volume.VolumeId); err != nil || h.FsId != fsId || h.ApId != apId {
+				t.Errorf("parseVolumeHandle(%q) = %+v, %v", res.Volume.VolumeId, h, err)
+			}
+		})
+	}
+}
+
+// DeleteVolume reverses CreateVolume: an access point that CreateVolume created
+// in a file system ARN's Region, with a role, is deleted there with that role.
+func TestDeleteVolumeFileSystemArnRegion(t *testing.T) {
+	const (
+		apId    = "fsap-abcd1234"
+		fsArn   = "arn:aws:elasticfilesystem:us-west-2:111122223333:file-system/fs-abcd1234"
+		roleArn = "arn:aws:iam::111122223333:role/provisioner"
+	)
+	mockCtl := gomock.NewController(t)
+	defer mockCtl.Finish()
+	driverCloud := mocks.NewMockCloud(mockCtl)
+	otherCloud := mocks.NewMockCloud(mockCtl)
+	factory := &fakeCloudFactory{cloud: otherCloud}
+	driverCloud.EXPECT().GetMetadata().Return(&mockMetadata{}).AnyTimes()
+	driver := &Driver{
+		endpoint:    "endpoint",
+		cloud:       driverCloud,
+		lockManager: NewLockManagerMap(),
+		newCloud:    factory.newCloud,
+	}
+	otherCloud.EXPECT().DeleteAccessPoint(gomock.Any(), apId, util.FileSystemTypeEFS).Return(nil)
+
+	_, err := driver.DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{
+		VolumeId: fsArn + "::" + apId,
+		Secrets:  map[string]string{RoleArn: roleArn},
+	})
+	if err != nil {
+		t.Fatalf("DeleteVolume failed: %v", err)
+	}
+	if want := [3]string{roleArn, "", "us-west-2"}; len(factory.calls) != 1 || factory.calls[0] != want {
+		t.Errorf("newCloud calls = %v, want [%v]", factory.calls, want)
 	}
 }

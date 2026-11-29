@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/kubernetes-sigs/aws-efs-csi-driver/pkg/cloud"
 	"github.com/kubernetes-sigs/aws-efs-csi-driver/pkg/util"
@@ -73,9 +75,17 @@ var (
 	// commas, spaces, slashes, or '='), so a DNS-name volumeHandle cannot be used
 	// to inject additional mount options into the mount source passed to efs-utils.
 	dnsFileSystemIdRegex = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9-]*\.)?fs-[0-9a-f]{8,40}\.[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]$`)
+	// fileSystemArnRegex matches an EFS or S3 Files file system ARN; the
+	// groups are the service and the file system ID.
+	fileSystemArnRegex = regexp.MustCompile(`^arn:aws[a-z-]*:(elasticfilesystem|s3files):[a-z0-9-]+:[0-9]{12}:file-system/(fs-[0-9a-f]{8,40})$`)
 )
 
 const (
+	// fileSystemArnFields is the number of ':'-separated fields in a file system ARN.
+	fileSystemArnFields        = 6
+	s3FilesArnService          = "s3files"
+	fileSystemArnFormatMessage = "Expected a file system ARN of the form 'arn:<partition>:elasticfilesystem|s3files:<region>:<account>:file-system/fs-[0-9a-f]{8,40}'"
+
 	maxInflightMountCallsReached        = "The number of concurrent mount calls is %v, which has reached the limit"
 	GiB                                 = 1024 * 1024 * 1024
 	minMemoryInBytesToEnableS3ReadCache = 30 * GiB
@@ -208,17 +218,18 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 		}
 	}
 
-	fsid, vpath, apid, fsType, err := parseVolumeId(req.GetVolumeId())
+	volHandle, err := parseVolumeHandle(req.GetVolumeId())
 	if err != nil {
-		// parseVolumeId returns the appropriate error
+		// parseVolumeHandle returns the appropriate error
 		return nil, err
 	}
+	vpath, apid, fsType := volHandle.Subpath, volHandle.ApId, volHandle.FsType
 	// The `vpath` takes precedence if specified. If not specified, we'll either use the
 	// (deprecated) `path` from the volContext, or default to "/" from above.
 	if vpath != "" {
 		subpath = vpath
 	}
-	source := fmt.Sprintf("%s:%s", fsid, subpath)
+	source := fmt.Sprintf("%s:%s", volHandle.device(), subpath)
 
 	// If an access point was specified, we need to include two things in the mountOptions:
 	// - The access point ID, properly prefixed. (Below, we'll check whether an access point was
@@ -276,7 +287,7 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 				klog.Warning(fmt.Sprintf(
 					"Use of 'accesspoint' under mountOptions is deprecated with this driver. "+
 						"Specify the access point in the volumeHandle instead, e.g. 'volumeHandle: %s:%s:%s'",
-					fsid, subpath, moapid))
+					volHandle.device(), subpath, moapid))
 				// If they specified the same access point in both places, let it slide; otherwise, fail.
 				if apid != "" && moapid != apid {
 					return nil, status.Errorf(codes.InvalidArgument,
@@ -336,7 +347,9 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 		Target:        target,
 		FsType:        fsType.String(),
 		VolumeHandle: efsVolumeHandleMeta{
-			FileSystemID:  fsid,
+			// The mount device: the ARN for an ARN volume ID, so the record remounts
+			// the same file system.
+			FileSystemID:  volHandle.device(),
 			ExportPath:    subpath,
 			AccessPointID: apid,
 		},
@@ -589,6 +602,33 @@ func (d *Driver) validateFStype(volCaps []*csi.VolumeCapability) error {
 	return nil
 }
 
+// volumeHandle is a parsed CSI volume ID.
+type volumeHandle struct {
+	// FsId is the file system as named in the volume ID: the bare ID
+	// (fs-...) or a mount-target DNS name. For an ARN volume ID it is the
+	// bare ID taken from the ARN.
+	FsId string
+	// FsArn is set when the volume ID names the file system by ARN. It is
+	// passed to efs-utils as the mount device so that a file system in
+	// another account can be mounted through an endpoint.
+	FsArn string
+	// FsRegion is the Region named by FsArn, and empty for a volume ID
+	// without an ARN.
+	FsRegion string
+	Subpath  string
+	ApId     string
+	FsType   util.FileSystemType
+}
+
+// device returns the efs-utils mount device for the volume: the ARN when the
+// volume ID has one, otherwise the file system ID or DNS name as given.
+func (h volumeHandle) device() string {
+	if h.FsArn != "" {
+		return h.FsArn
+	}
+	return h.FsId
+}
+
 // parseVolumeId accepts a NodePublishVolumeRequest.VolumeId as a colon-delimited string in one of two formats:
 //
 // NEW FORMAT: `{fsType}:{fileSystemID}:{mountPath}:{accessPointID}`
@@ -600,9 +640,14 @@ func (d *Driver) validateFStype(volCaps []*csi.VolumeCapability) error {
 //   - Examples: `fs-abcd1234::`, `fs-abcd1234:`, `fs-abcd1234`, `fs-abcd1234:/path:fsap-xyz123`
 //
 // COMMON RULES:
-//   - The `{fileSystemID}` is required. It may be either the bare id `fs-[0-9a-f]{8,40}`,
-//     or the mount-target DNS name form (e.g. `fs-abcd1234.efs.<region>.amazonaws.com`,
-//     optionally with a leading AZ label such as `us-east-1a.fs-abcd1234.efs.<region>.amazonaws.com`)
+//   - The `{fileSystemID}` is required. It may be the bare id `fs-[0-9a-f]{8,40}`,
+//     the mount-target DNS name form (e.g. `fs-abcd1234.efs.<region>.amazonaws.com`,
+//     optionally with a leading AZ label such as `us-east-1a.fs-abcd1234.efs.<region>.amazonaws.com`),
+//     or a file system ARN (`arn:<partition>:elasticfilesystem|s3files:<region>:<account>:file-system/fs-...`),
+//     which efs-utils needs to mount a file system in another account. The ARN names the type, so
+//     it needs no type prefix; a prefix that matches the ARN is accepted, one that does not is rejected.
+//   - Examples: `arn:aws:elasticfilesystem:us-east-1:111122223333:file-system/fs-abcd1234::fsap-xyz123`,
+//     `arn:aws:s3files:us-east-1:111122223333:file-system/fs-abcd1234:/path`
 //   - The `{mountPath}` and `{accessPointID}` are optional -- they may be empty or omitted entirely
 //   - The `{mountPath}`, if specified, is not required to be absolute
 //   - The `{accessPointID}` is expected to be of the form `fsap-...`
@@ -615,73 +660,93 @@ func (d *Driver) validateFStype(volCaps []*csi.VolumeCapability) error {
 // - https://github.com/kubernetes-sigs/aws-efs-csi-driver/issues/100
 // - https://github.com/kubernetes-sigs/aws-efs-csi-driver/issues/167
 func parseVolumeId(volumeId string) (fsid, subpath, apid string, fsType util.FileSystemType, err error) {
-	tokens := strings.Split(volumeId, ":")
+	h, err := parseVolumeHandle(volumeId)
+	return h.FsId, h.Subpath, h.ApId, h.FsType, err
+}
 
-	// Try to parse first token as filesystem type to determine format
-	parsedFsType, parseErr := util.ParseFileSystemType(tokens[0])
-
-	if parseErr == nil { // New format: fsType:fileSystemID:mountPath:accessPointID
-		fsType = parsedFsType
-		if len(tokens) > 4 {
-			err = status.Errorf(codes.InvalidArgument, "volume ID '%s' is invalid: Expected at most four fields separated by ':'", volumeId)
-			return
-		}
-		if len(tokens) < 2 {
-			err = status.Errorf(codes.InvalidArgument, "volume ID '%s' is invalid: Missing file system ID", volumeId)
-			return
-		}
-
-		// Validate and extract fsid
-		fsid = tokens[1]
-		if !isValidFileSystemId(fsid) {
-			err = status.Errorf(codes.InvalidArgument, "volume ID '%s' is invalid: Expected a file system ID of the form 'fs-[0-9a-f]{8,40}' or a mount-target DNS name (e.g. 'fs-abcd1234.efs.<region>.amazonaws.com')", volumeId)
-			return
-		}
-
-		// Extract subpath if present
-		if len(tokens) >= 3 && tokens[2] != "" {
-			subpath = path.Clean(tokens[2])
-		}
-
-		// Extract apid if present
-		if len(tokens) == 4 && tokens[3] != "" {
-			apid = tokens[3]
-			if !isValidAccessPointId(apid) {
-				err = status.Errorf(codes.InvalidArgument, "volume ID '%s' has an invalid access point ID '%s': Expected it to be of the form 'fsap-[0-9a-f]{8,40}'", volumeId, apid)
-				return
-			}
-		}
-	} else { // Old format (before S3 Files support was added): fileSystemID:mountPath:accessPointID
-		fsType = util.FileSystemTypeEFS
-
-		if len(tokens) > 3 {
-			err = status.Errorf(codes.InvalidArgument, "volume ID '%s' is invalid: Expected at most three fields separated by ':'", volumeId)
-			return
-		}
-
-		// Extract fsid
-		fsid = tokens[0]
-		if !isValidFileSystemId(fsid) {
-			err = status.Errorf(codes.InvalidArgument, "volume ID '%s' is invalid: Expected a file system ID of the form 'fs-[0-9a-f]{8,40}' or a mount-target DNS name (e.g. 'fs-abcd1234.efs.<region>.amazonaws.com')", volumeId)
-			return
-		}
-
-		// Extract subpath if present
-		if len(tokens) >= 2 && tokens[1] != "" {
-			subpath = path.Clean(tokens[1])
-		}
-
-		// Extract apid if present
-		if len(tokens) == 3 && tokens[2] != "" {
-			apid = tokens[2]
-			if !isValidAccessPointId(apid) {
-				err = status.Errorf(codes.InvalidArgument, "volume ID '%s' has an invalid access point ID '%s': Expected it to be of the form 'fsap-[0-9a-f]{8,40}'", volumeId, apid)
-				return
-			}
-		}
+// parseVolumeHandle parses a volume ID of the form
+//
+//	[fsType:]fileSystem[:mountPath[:accessPointID]]
+//
+// where fileSystem is a file system ID (fs-...), a mount-target DNS name, or a
+// file system ARN (arn:<partition>:elasticfilesystem|s3files:<region>:<account>:file-system/fs-...).
+// When the type prefix is omitted the type is EFS, or the type named by the ARN.
+func parseVolumeHandle(volumeId string) (volumeHandle, error) {
+	invalid := func(reason string) (volumeHandle, error) {
+		return volumeHandle{}, status.Errorf(codes.InvalidArgument, "volume ID '%s' is invalid: %s", volumeId, reason)
 	}
 
-	return
+	// A type prefix selects the new format. Without one (the old format, before
+	// S3 Files support was added) the volume is EFS.
+	h := volumeHandle{FsType: util.FileSystemTypeEFS}
+	rest := volumeId
+	prefix, afterPrefix, hasColon := strings.Cut(volumeId, ":")
+	parsedFsType, parseErr := util.ParseFileSystemType(prefix)
+	typed := parseErr == nil
+	if typed {
+		if !hasColon {
+			return invalid("Missing file system ID")
+		}
+		h.FsType, rest = parsedFsType, afterPrefix
+	}
+
+	// Split the rest into fileSystem, mountPath and accessPointID. An ARN
+	// contains ':' itself, so an ARN file system is the first six fields.
+	var fields []string
+	if strings.HasPrefix(rest, "arn:") {
+		parts := strings.SplitN(rest, ":", fileSystemArnFields+1)
+		if len(parts) < fileSystemArnFields {
+			return invalid(fileSystemArnFormatMessage)
+		}
+		fields = []string{strings.Join(parts[:fileSystemArnFields], ":")}
+		if len(parts) > fileSystemArnFields {
+			fields = append(fields, strings.Split(parts[fileSystemArnFields], ":")...)
+		}
+	} else {
+		fields = strings.Split(rest, ":")
+	}
+	if len(fields) > 3 {
+		if typed {
+			return invalid("Expected at most four fields separated by ':'")
+		}
+		return invalid("Expected at most three fields separated by ':'")
+	}
+
+	// Validate and extract the file system
+	if fs := fields[0]; strings.HasPrefix(fs, "arn:") {
+		fsId, region, _, arnFsType, err := parseFileSystemArn(fs)
+		if err != nil {
+			return invalid(err.Error())
+		}
+		if typed && arnFsType != h.FsType {
+			service := "elasticfilesystem"
+			if arnFsType == util.FileSystemTypeS3Files {
+				service = s3FilesArnService
+			}
+			return invalid(fmt.Sprintf("file system type '%s' does not match the ARN service '%s'", h.FsType, service))
+		}
+		h.FsType, h.FsArn, h.FsId, h.FsRegion = arnFsType, fs, fsId, region
+	} else {
+		if !isValidFileSystemId(fs) {
+			return invalid("Expected a file system ID of the form 'fs-[0-9a-f]{8,40}' or a mount-target DNS name (e.g. 'fs-abcd1234.efs.<region>.amazonaws.com')")
+		}
+		h.FsId = fs
+	}
+
+	// Extract subpath if present
+	if len(fields) > 1 && fields[1] != "" {
+		h.Subpath = path.Clean(fields[1])
+	}
+
+	// Extract apid if present
+	if len(fields) > 2 && fields[2] != "" {
+		if !isValidAccessPointId(fields[2]) {
+			return volumeHandle{}, status.Errorf(codes.InvalidArgument, "volume ID '%s' has an invalid access point ID '%s': Expected it to be of the form 'fsap-[0-9a-f]{8,40}'", volumeId, fields[2])
+		}
+		h.ApId = fields[2]
+	}
+
+	return h, nil
 }
 
 // buildVolumeId renders the volume handle returned by CreateVolume, and is the
@@ -694,6 +759,24 @@ func buildVolumeId(fsType util.FileSystemType, fileSystemId, accessPointId strin
 		return fileSystemId + "::" + accessPointId
 	}
 	return fsType.String() + ":" + fileSystemId + "::" + accessPointId
+}
+
+// parseFileSystemArn returns the file system ID, Region, account and type that
+// a file system ARN names.
+func parseFileSystemArn(s string) (fsId, region, account string, fsType util.FileSystemType, err error) {
+	m := fileSystemArnRegex.FindStringSubmatch(s)
+	if m == nil {
+		return "", "", "", "", errors.New(fileSystemArnFormatMessage)
+	}
+	parsed, err := arn.Parse(s)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	fsType = util.FileSystemTypeEFS
+	if m[1] == s3FilesArnService {
+		fsType = util.FileSystemTypeS3Files
+	}
+	return m[2], parsed.Region, parsed.AccountID, fsType, nil
 }
 
 // Check and avoid adding duplicate mount options

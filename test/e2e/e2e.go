@@ -266,6 +266,7 @@ var _ = ginkgo.SynchronizedBeforeSuite(func() []byte {
 				ClusterName:      ClusterName,
 				SecurityGroupIds: MountTargetSecurityGroupIds,
 				SubnetIds:        MountTargetSubnetIds,
+				MountTargets:     true,
 			})
 		}()
 	}
@@ -276,8 +277,9 @@ var _ = ginkgo.SynchronizedBeforeSuite(func() []byte {
 			defer wg.Done()
 			defer ginkgo.GinkgoRecover()
 			s3Files, s3FilesErr = NewCloud(Region).CreateS3FilesFileSystem(CreateOptions{
-				Name:        S3FilesFileSystemName,
-				ClusterName: ClusterName,
+				Name:         S3FilesFileSystemName,
+				ClusterName:  ClusterName,
+				MountTargets: true,
 			})
 		}()
 	}

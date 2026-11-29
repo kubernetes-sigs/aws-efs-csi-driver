@@ -146,16 +146,33 @@ type cloud struct {
 // NewCloud returns a new instance of AWS cloud
 // It panics if session is invalid
 func NewCloud(adaptiveRetryMode bool) (Cloud, error) {
-	return createCloud("", "", adaptiveRetryMode)
+	return createCloud("", "", "", adaptiveRetryMode)
 }
 
 // NewCloudWithRole returns a new instance of AWS cloud after assuming an aws role
 // It panics if driver does not have permissions to assume role.
 func NewCloudWithRole(awsRoleArn string, externalId string, adaptiveRetryMode bool) (Cloud, error) {
-	return createCloud(awsRoleArn, externalId, adaptiveRetryMode)
+	return createCloud(awsRoleArn, externalId, "", adaptiveRetryMode)
 }
 
-func createCloud(awsRoleArn string, externalId string, adaptiveRetryMode bool) (Cloud, error) {
+// NewCloudInRegion returns a new instance of AWS cloud whose EFS and S3 Files
+// clients call the given region, optionally after assuming awsRoleArn. An
+// empty region means the region of the instance, as for NewCloud.
+func NewCloudInRegion(awsRoleArn string, externalId string, region string, adaptiveRetryMode bool) (Cloud, error) {
+	return createCloud(awsRoleArn, externalId, region, adaptiveRetryMode)
+}
+
+// regionMetadata reports a region other than the instance's, so that the
+// clients created from it call that region. The instance ID and availability
+// zone are still the instance's.
+type regionMetadata struct {
+	MetadataService
+	region string
+}
+
+func (m regionMetadata) GetRegion() string { return m.region }
+
+func createCloud(awsRoleArn string, externalId string, region string, adaptiveRetryMode bool) (Cloud, error) {
 	cfg, err := config.LoadDefaultConfig(context.TODO())
 	if err != nil {
 		klog.Warningf("Could not load config: %v", err)
@@ -177,6 +194,9 @@ func createCloud(awsRoleArn string, externalId string, adaptiveRetryMode bool) (
 	if err != nil {
 		return nil, fmt.Errorf("could not get metadata: %v", err)
 	}
+	if region != "" && region != metadata.GetRegion() {
+		metadata = regionMetadata{MetadataService: metadata, region: region}
+	}
 
 	if err := validateFIPSRegion(metadata.GetRegion()); err != nil {
 		return nil, err
@@ -186,7 +206,7 @@ func createCloud(awsRoleArn string, externalId string, adaptiveRetryMode bool) (
 
 	efs_client := createEfsClient(awsRoleArn, externalId, metadata)
 	klog.V(5).Infof("EFS Client created using the following endpoint: %+v", cfg.BaseEndpoint)
-	s3files_client := createS3FilesClient(metadata)
+	s3files_client := createS3FilesClient(awsRoleArn, externalId, metadata)
 	klog.V(5).Infof("S3 Files Client created using the following endpoint: %+v", cfg.BaseEndpoint)
 
 	return &cloud{
@@ -197,28 +217,35 @@ func createCloud(awsRoleArn string, externalId string, adaptiveRetryMode bool) (
 	}, nil
 }
 
+// assumeRole makes cfg use the credentials of awsRoleArn, if it is set.
+func assumeRole(cfg *aws.Config, awsRoleArn string, externalId string) {
+	if awsRoleArn == "" {
+		return
+	}
+	stsClient := sts.NewFromConfig(*cfg)
+	var roleProvider aws.CredentialsProvider
+	if externalId != "" {
+		roleProvider = stscreds.NewAssumeRoleProvider(stsClient, awsRoleArn, func(o *stscreds.AssumeRoleOptions) {
+			o.ExternalID = &externalId
+		})
+	} else {
+		roleProvider = stscreds.NewAssumeRoleProvider(stsClient, awsRoleArn)
+	}
+	cfg.Credentials = aws.NewCredentialsCache(roleProvider)
+}
+
 func createEfsClient(awsRoleArn string, externalId string, metadata MetadataService) Efs {
 	cfg, _ := config.LoadDefaultConfig(context.TODO(), config.WithRegion(metadata.GetRegion()))
-	if awsRoleArn != "" {
-		stsClient := sts.NewFromConfig(cfg)
-		var roleProvider aws.CredentialsProvider
-		if externalId != "" {
-			roleProvider = stscreds.NewAssumeRoleProvider(stsClient, awsRoleArn, func(o *stscreds.AssumeRoleOptions) {
-				o.ExternalID = &externalId
-			})
-		} else {
-			roleProvider = stscreds.NewAssumeRoleProvider(stsClient, awsRoleArn)
-		}
-		cfg.Credentials = aws.NewCredentialsCache(roleProvider)
-	}
+	assumeRole(&cfg, awsRoleArn, externalId)
 	efsOptions := func(o *efs.Options) {
 		o.APIOptions = append(o.APIOptions, RecordRequestsMiddleware("efs"), LogServerErrorsMiddleware())
 	}
 	return efs.NewFromConfig(cfg, efsOptions)
 }
 
-func createS3FilesClient(metadata MetadataService) S3Files {
+func createS3FilesClient(awsRoleArn string, externalId string, metadata MetadataService) S3Files {
 	cfg, _ := config.LoadDefaultConfig(context.TODO(), config.WithRegion(metadata.GetRegion()))
+	assumeRole(&cfg, awsRoleArn, externalId)
 	s3Options := func(o *s3files.Options) {
 		o.APIOptions = append(o.APIOptions, RecordRequestsMiddleware("s3files"), LogServerErrorsMiddleware())
 	}

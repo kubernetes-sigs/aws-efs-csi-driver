@@ -39,6 +39,9 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3files"
 	s3filestypes "github.com/aws/aws-sdk-go-v2/service/s3files/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/kubernetes-sigs/aws-efs-csi-driver/pkg/util"
 )
 
 type cloud struct {
@@ -48,6 +51,7 @@ type cloud struct {
 	s3client      *s3.Client
 	iamclient     *iam.Client
 	eksclient     *eks.Client
+	stsclient     *sts.Client
 	region        string
 }
 
@@ -60,6 +64,7 @@ func NewCloud(region string) *cloud {
 		s3client:      s3.NewFromConfig(cfg),
 		iamclient:     iam.NewFromConfig(cfg),
 		eksclient:     eks.NewFromConfig(cfg),
+		stsclient:     sts.NewFromConfig(cfg),
 		region:        region,
 	}
 }
@@ -69,6 +74,19 @@ type CreateOptions struct {
 	ClusterName      string
 	SecurityGroupIds []string
 	SubnetIds        []string
+	// CreationToken makes the file system unique, and for S3 Files names its
+	// bucket and role. Empty means ClusterName.
+	CreationToken string
+	// MountTargets creates a mount target in each of the cluster's subnets.
+	// Without them, nodes reach the file system only through an endpoint.
+	MountTargets bool
+}
+
+func (o CreateOptions) token() string {
+	if o.CreationToken != "" {
+		return o.CreationToken
+	}
+	return o.ClusterName
 }
 
 type S3FilesResources struct {
@@ -89,9 +107,8 @@ func (c *cloud) CreateFileSystem(opts CreateOptions) (string, error) {
 		},
 	}
 
-	// Use cluster name as the token
 	request := &efs.CreateFileSystemInput{
-		CreationToken: aws.String(opts.ClusterName),
+		CreationToken: aws.String(opts.token()),
 		Tags:          tags,
 	}
 	ctx := context.TODO()
@@ -112,6 +129,9 @@ func (c *cloud) CreateFileSystem(opts CreateOptions) (string, error) {
 	err = c.ensureFileSystemStatus(*fileSystemId, "available")
 	if err != nil {
 		return "", err
+	}
+	if !opts.MountTargets {
+		return *fileSystemId, nil
 	}
 
 	securityGroupIds := opts.SecurityGroupIds
@@ -579,15 +599,17 @@ func (c *cloud) CreateS3FilesFileSystem(opts CreateOptions) (_ *S3FilesResources
 	}()
 
 	// Step 1: Create S3 bucket
-	bucketName = fmt.Sprintf("s3files-csi-e2e-%s", strings.ToLower(opts.ClusterName))
+	bucketName = fmt.Sprintf("s3files-csi-e2e-%s", strings.ToLower(opts.token()))
 	fmt.Printf("Creating S3 bucket: %s\n", bucketName)
 
-	_, err = c.s3client.CreateBucket(ctx, &s3.CreateBucketInput{
-		Bucket: aws.String(bucketName),
-		CreateBucketConfiguration: &s3types.CreateBucketConfiguration{
+	createBucket := &s3.CreateBucketInput{Bucket: aws.String(bucketName)}
+	// us-east-1 is the default location, and S3 rejects it as a constraint.
+	if c.region != "us-east-1" {
+		createBucket.CreateBucketConfiguration = &s3types.CreateBucketConfiguration{
 			LocationConstraint: s3types.BucketLocationConstraint(c.region),
-		},
-	})
+		}
+	}
+	_, err = c.s3client.CreateBucket(ctx, createBucket)
 	if err != nil {
 		var bucketAlreadyExists *s3types.BucketAlreadyExists
 		var bucketAlreadyOwnedByYou *s3types.BucketAlreadyOwnedByYou
@@ -716,7 +738,7 @@ func (c *cloud) CreateS3FilesFileSystem(opts CreateOptions) (_ *S3FilesResources
 
 	request := &s3files.CreateFileSystemInput{
 		Bucket:      aws.String("arn:aws:s3:::" + bucketName),
-		ClientToken: aws.String(opts.ClusterName),
+		ClientToken: aws.String(opts.token()),
 		RoleArn:     roleResponse.Role.Arn,
 		Tags:        tags,
 	}
@@ -738,6 +760,13 @@ func (c *cloud) CreateS3FilesFileSystem(opts CreateOptions) (_ *S3FilesResources
 	err = c.ensureS3FilesFileSystemStatus(*fileSystemId, s3filestypes.LifeCycleStateAvailable)
 	if err != nil {
 		return nil, err
+	}
+	if !opts.MountTargets {
+		return &S3FilesResources{
+			FileSystemId: *fileSystemId,
+			BucketName:   bucketName,
+			RoleName:     roleName,
+		}, nil
 	}
 
 	// Step 5: Create mount targets
@@ -1231,4 +1260,69 @@ func (c *cloud) deleteIAMRole(roleName string) error {
 func MarshalToString(data interface{}) string {
 	jsonBytes, _ := json.MarshalIndent(data, "", "  ")
 	return string(jsonBytes)
+}
+
+// AccountId returns the account of the caller's credentials.
+func (c *cloud) AccountId() (string, error) {
+	out, err := c.stsclient.GetCallerIdentity(context.TODO(), &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.Account), nil
+}
+
+// FileSystemArn returns the ARN of an EFS or S3 Files file system.
+func (c *cloud) FileSystemArn(fsType util.FileSystemType, fileSystemId string) (string, error) {
+	ctx := context.TODO()
+	if fsType == util.FileSystemTypeEFS {
+		out, err := c.efsclient.DescribeFileSystems(ctx, &efs.DescribeFileSystemsInput{FileSystemId: aws.String(fileSystemId)})
+		if err != nil {
+			return "", err
+		}
+		if len(out.FileSystems) != 1 {
+			return "", fmt.Errorf("DescribeFileSystems %s returned %d file systems", fileSystemId, len(out.FileSystems))
+		}
+		return aws.ToString(out.FileSystems[0].FileSystemArn), nil
+	}
+	out, err := c.s3filesclient.GetFileSystem(ctx, &s3files.GetFileSystemInput{FileSystemId: aws.String(fileSystemId)})
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.FileSystemArn), nil
+}
+
+// MountTargetCount returns the number of mount targets of an EFS or S3 Files
+// file system, in any state.
+func (c *cloud) MountTargetCount(fsType util.FileSystemType, fileSystemId string) (int, error) {
+	ctx := context.TODO()
+	if fsType == util.FileSystemTypeEFS {
+		out, err := c.efsclient.DescribeMountTargets(ctx, &efs.DescribeMountTargetsInput{FileSystemId: aws.String(fileSystemId)})
+		if err != nil {
+			return 0, err
+		}
+		return len(out.MountTargets), nil
+	}
+	out, err := c.s3filesclient.ListMountTargets(ctx, &s3files.ListMountTargetsInput{FileSystemId: aws.String(fileSystemId)})
+	if err != nil {
+		return 0, err
+	}
+	return len(out.MountTargets), nil
+}
+
+// PutFileSystemPolicy sets the file system policy of an EFS or S3 Files
+// file system.
+func (c *cloud) PutFileSystemPolicy(fsType util.FileSystemType, fileSystemId, policy string) error {
+	ctx := context.TODO()
+	if fsType == util.FileSystemTypeEFS {
+		_, err := c.efsclient.PutFileSystemPolicy(ctx, &efs.PutFileSystemPolicyInput{
+			FileSystemId: aws.String(fileSystemId),
+			Policy:       aws.String(policy),
+		})
+		return err
+	}
+	_, err := c.s3filesclient.PutFileSystemPolicy(ctx, &s3files.PutFileSystemPolicyInput{
+		FileSystemId: aws.String(fileSystemId),
+		Policy:       aws.String(policy),
+	})
+	return err
 }

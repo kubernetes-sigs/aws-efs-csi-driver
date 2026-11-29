@@ -20,6 +20,7 @@ Amazon EFS CSI driver supports dynamic provisioning and static provisioning.
 * Mount options - Mount options can be specified in the persistent volume (PV) or storage class for dynamic provisioning to define how the volume should be mounted.
 * Encryption of data in transit - Amazon EFS and Amazon S3 file systems are mounted with encryption in transit enabled by default in the master branch version of the driver.
 * Cross account mount (Amazon EFS only) - Amazon EFS file systems from different AWS accounts can be mounted from an Amazon EKS cluster, with three provisioning modes: efs-utils DNS resolution (`crossaccount=true`), pinned-AZ mount target (`az` parameter), and a per-node AZ→IP map for AZ resilience without DNS prerequisites. See the [cross-account mount example](../examples/kubernetes/efs/cross_account_mount/README.md) and [parameters reference](parameters.md#cross-account-provisioning).
+* Endpoints - With an efs-utils version that supports them, a file system without a reachable mount target is mounted through an endpoint with TLS and IAM. A `volumeHandle` can name the file system by ARN to mount it from another account in the same Region. Mounting through an endpoint from outside of the AWS Region of the file system is unsupported. See the [FAQ](faq.md#mounting-through-an-endpoint-file-systems-without-mount-targets).
 * Multiarch - Amazon EFS CSI driver image is now multiarch on ECR
 
 The following CSI interfaces are implemented:
