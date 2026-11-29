@@ -11,7 +11,7 @@
 
 The Amazon EFS Container Storage Interface (CSI) driver allows Kubernetes clusters running on AWS to mount [Amazon EFS](https://aws.amazon.com/efs/) and [Amazon S3 file systems](https://aws.amazon.com/s3/features/files/) starting with version `3.0.0` or above as persistent volumes. The client includes a mount helper program that simplifies mounting Amazon EFS and Amazon S3 file systems and enables Amazon CloudWatch metrics to monitor your file system's mount status.
 
-> **Note:** The latest release version may not include the most recent code changes in master branch. Please check the [changelog](../CHANGELOG-3.x.md) for updates included in the corresponding release versions.
+> **Note:** The latest release version may not include the most recent code changes in master branch. Please check the [changelog](../CHANGELOG-4.x.md) for updates included in the corresponding release versions.
 
 ## Features
 Amazon EFS CSI driver supports dynamic provisioning and static provisioning.
