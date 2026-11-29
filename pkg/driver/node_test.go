@@ -46,6 +46,7 @@ import (
 
 const (
 	volumeId   = "fs-abcd1234"
+	testFsArn  = "arn:aws:elasticfilesystem:us-east-1:111122223333:file-system/fs-abcd1234"
 	targetPath = "/target/path"
 )
 
@@ -404,6 +405,43 @@ func TestNodePublishVolume(t *testing.T) {
 			expectError: errtyp{
 				code:    "InvalidArgument",
 				message: "Found conflicting access point IDs in mountOptions (fsap-deadbeef) and volumeHandle (fsap-abcd1234)",
+			},
+			maxInflightMountCalls: UnsetMaxInflightMountCounts,
+		},
+		{
+			name: "success: file system ARN is the mount device",
+			req: &csi.NodePublishVolumeRequest{
+				VolumeId:         "efs:" + testFsArn + ":/a/b:" + accessPointID,
+				VolumeCapability: stdVolCap,
+				TargetPath:       targetPath,
+			},
+			expectMakeDir:         true,
+			mountArgs:             []interface{}{testFsArn + ":/a/b", targetPath, "efs", []string{"accesspoint=" + accessPointID, "tls"}},
+			mountSuccess:          true,
+			maxInflightMountCalls: UnsetMaxInflightMountCounts,
+		},
+		{
+			name: "success: file system ARN without a type prefix",
+			req: &csi.NodePublishVolumeRequest{
+				VolumeId:         testFsArn,
+				VolumeCapability: stdVolCap,
+				TargetPath:       targetPath,
+			},
+			expectMakeDir:         true,
+			mountArgs:             []interface{}{testFsArn + ":/", targetPath, "efs", []string{"tls"}},
+			mountSuccess:          true,
+			maxInflightMountCalls: UnsetMaxInflightMountCounts,
+		},
+		{
+			name: "fail: file system ARN with a mismatched type prefix",
+			req: &csi.NodePublishVolumeRequest{
+				VolumeId:         "s3files:" + testFsArn,
+				VolumeCapability: stdVolCap,
+				TargetPath:       targetPath,
+			},
+			expectError: errtyp{
+				code:    "InvalidArgument",
+				message: "volume ID 's3files:" + testFsArn + "' is invalid: file system type 's3files' does not match the ARN service 'elasticfilesystem'",
 			},
 			maxInflightMountCalls: UnsetMaxInflightMountCounts,
 		},
@@ -1287,6 +1325,10 @@ func TestNodeGetVolumeStats(t *testing.T) {
 			if tc.expectedResponse != nil {
 				testResponse(t, tc.expectedResponse, ret)
 			}
+			// A cache miss starts a background job that writes the real usage
+			// of the path to the cache. Wait for it, so it cannot overwrite
+			// the entry that a later case sets.
+			waitForVolStatsJob(t, volumeId)
 			mu.Lock()
 			delete(volUsageCache, volumeId)
 			mu.Unlock()
@@ -1294,6 +1336,24 @@ func TestNodeGetVolumeStats(t *testing.T) {
 	}
 
 	os.RemoveAll(validPath)
+}
+
+// waitForVolStatsJob waits until no volume stats job is running for volId.
+func waitForVolStatsJob(t *testing.T, volId string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.RLock()
+		_, running := volStatterJobTracker[volId]
+		mu.RUnlock()
+		if !running {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("volume stats job for %s still running after 10s", volId)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 type mockMetadata struct {
@@ -2444,6 +2504,21 @@ func TestEfsMetaFile(t *testing.T) {
 		}
 	})
 
+	t.Run("publish with an ARN volume ID records the ARN", func(t *testing.T) {
+		driver, _, target := setupPublish(t)
+		req := publishReq(target)
+		req.VolumeId = "efs:" + testFsArn + ":/data"
+		publish(t, driver, req)
+
+		meta := readMeta(t, driver, target)
+		if meta.VolumeHandle.FileSystemID != testFsArn {
+			t.Errorf("volumeHandle.fileSystemId = %q, want the ARN %q", meta.VolumeHandle.FileSystemID, testFsArn)
+		}
+		if meta.VolumeHandle.ExportPath != "/data" {
+			t.Errorf("volumeHandle.exportPath = %q, want %q", meta.VolumeHandle.ExportPath, "/data")
+		}
+	})
+
 	t.Run("publish with trailing slash writes metadata outside the mount target", func(t *testing.T) {
 		t.Setenv("CSI_NODE_MEMORY_LIMIT", strconv.Itoa(minMemoryInBytesToEnableS3ReadCache*2))
 		target := filepath.Join(t.TempDir(), "mount") + string(os.PathSeparator)
@@ -2663,4 +2738,71 @@ func TestEfsMetaFile(t *testing.T) {
 			t.Errorf("efsMetaPath should be stable under trailing slashes and duplicate separators:\n  a=%s\n  b=%s\n  c=%s", a, b, c)
 		}
 	})
+}
+
+func TestParseVolumeHandle(t *testing.T) {
+	const (
+		apId     = "fsap-abcd1234"
+		s3FsArn  = "arn:aws:s3files:us-west-2:111122223333:file-system/fs-abcd1234"
+		govFsArn = "arn:aws-us-gov:elasticfilesystem:us-gov-west-1:111122223333:file-system/fs-abcd1234"
+	)
+	testCases := []struct {
+		name     string
+		volumeId string
+		want     volumeHandle
+		wantErr  string
+	}{
+		{name: "bare ID", volumeId: "fs-abcd1234", want: volumeHandle{FsId: "fs-abcd1234", FsType: util.FileSystemTypeEFS}},
+		{name: "typed bare ID with path and AP", volumeId: "s3files:fs-abcd1234:/p:" + apId,
+			want: volumeHandle{FsId: "fs-abcd1234", Subpath: "/p", ApId: apId, FsType: util.FileSystemTypeS3Files}},
+		{name: "EFS ARN", volumeId: testFsArn,
+			want: volumeHandle{FsId: "fs-abcd1234", FsArn: testFsArn, FsRegion: "us-east-1", FsType: util.FileSystemTypeEFS}},
+		{name: "EFS ARN with path and AP", volumeId: testFsArn + ":/p/../q:" + apId,
+			want: volumeHandle{FsId: "fs-abcd1234", FsArn: testFsArn, FsRegion: "us-east-1", Subpath: "/q", ApId: apId, FsType: util.FileSystemTypeEFS}},
+		{name: "typed EFS ARN with empty path and AP", volumeId: "efs:" + testFsArn + "::" + apId,
+			want: volumeHandle{FsId: "fs-abcd1234", FsArn: testFsArn, FsRegion: "us-east-1", ApId: apId, FsType: util.FileSystemTypeEFS}},
+		{name: "untyped S3 Files ARN takes the type from the ARN", volumeId: s3FsArn + ":/",
+			want: volumeHandle{FsId: "fs-abcd1234", FsArn: s3FsArn, FsRegion: "us-west-2", Subpath: "/", FsType: util.FileSystemTypeS3Files}},
+		{name: "typed S3 Files ARN", volumeId: "s3files:" + s3FsArn,
+			want: volumeHandle{FsId: "fs-abcd1234", FsArn: s3FsArn, FsRegion: "us-west-2", FsType: util.FileSystemTypeS3Files}},
+		{name: "GovCloud partition", volumeId: govFsArn,
+			want: volumeHandle{FsId: "fs-abcd1234", FsArn: govFsArn, FsRegion: "us-gov-west-1", FsType: util.FileSystemTypeEFS}},
+		{name: "mount-target DNS name passes through", volumeId: "fs-abcd1234.efs.us-east-1.amazonaws.com:/p",
+			want: volumeHandle{FsId: "fs-abcd1234.efs.us-east-1.amazonaws.com", Subpath: "/p", FsType: util.FileSystemTypeEFS}},
+		{name: "typed S3 Files DNS name with AZ label", volumeId: "s3files:use1-az1.fs-abcd1234.s3files.us-east-1.on.aws::" + apId,
+			want: volumeHandle{FsId: "use1-az1.fs-abcd1234.s3files.us-east-1.on.aws", ApId: apId, FsType: util.FileSystemTypeS3Files}},
+		{name: "DNS name with an injected option", volumeId: "fs-abcd1234.efs.us-east-1.amazonaws.com,ro", wantErr: "or a mount-target DNS name"},
+		{name: "type mismatch", volumeId: "efs:" + s3FsArn, wantErr: "does not match the ARN service"},
+		{name: "truncated ARN", volumeId: "arn:aws:elasticfilesystem:us-east-1", wantErr: "Expected a file system ARN"},
+		{name: "access point ARN is not a file system ARN", volumeId: "arn:aws:elasticfilesystem:us-east-1:111122223333:access-point/" + apId, wantErr: "Expected a file system ARN"},
+		{name: "other service", volumeId: "arn:aws:s3:us-east-1:111122223333:file-system/fs-abcd1234", wantErr: "Expected a file system ARN"},
+		{name: "bad account", volumeId: "arn:aws:elasticfilesystem:us-east-1:1111:file-system/fs-abcd1234", wantErr: "Expected a file system ARN"},
+		{name: "too many fields after ARN", volumeId: testFsArn + ":/p:" + apId + ":x", wantErr: "at most three fields"},
+		{name: "too many fields after typed ARN", volumeId: "efs:" + testFsArn + ":/p:" + apId + ":x", wantErr: "at most four fields"},
+		{name: "bad AP after ARN", volumeId: testFsArn + ":/p:ap-1", wantErr: "invalid access point ID"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseVolumeHandle(tc.volumeId)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("parseVolumeHandle(%q) error = %v, want it to contain %q", tc.volumeId, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseVolumeHandle(%q) unexpected error: %v", tc.volumeId, err)
+			}
+			if got != tc.want {
+				t.Fatalf("parseVolumeHandle(%q) = %+v, want %+v", tc.volumeId, got, tc.want)
+			}
+			wantDevice := tc.want.FsId
+			if tc.want.FsArn != "" {
+				wantDevice = tc.want.FsArn
+			}
+			if got.device() != wantDevice {
+				t.Fatalf("device() = %q, want %q", got.device(), wantDevice)
+			}
+		})
+	}
 }

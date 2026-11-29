@@ -28,6 +28,34 @@ The E2E flags that you can pass to `go test` are defined in [e2e_test.go](https:
 ### Running Cross-Account E2E Tests
 Cross-account tests verify EFS behaviors when the filesystem is in a different AWS account than the EKS cluster. The same standard e2e test suite runs against a cluster pre-configured with cross-account Secret and StorageClass.
 
+### Running Endpoint E2E Tests
+
+The `[efs-csi] [endpoint]` tests (label `Endpoint`) mount EFS and S3 Files file systems that have no mount target, so
+efs-utils mounts them through an endpoint. For each file system type they mount a static PV by file system ID and by
+ARN, and dynamically provision a volume from a StorageClass whose `fileSystemId` is the ID and the ARN. Each test
+writes a file from one pod, reads it from another, and checks that efs-utils logged an endpoint mount on the node.
+
+By default the tests create the two file systems without mount targets and delete them at the end. Each gets a file
+system policy that lets principals in the account mount it through an endpoint (the base `ClientMount`,
+`ClientWrite`, `ClientRootAccess` and `CreateMountSession` actions, and the same `Client*` actions in the endpoint
+service), so the cluster's IAM needs no change. To use existing file systems instead, set
+`--endpoint-file-system-id` and `--endpoint-s3files-file-system-id`. They must have no mount target that the nodes can
+reach, and the nodes must already be allowed to mount them through an endpoint.
+
+Requirements: a driver image with an efs-utils that supports endpoints (4.0.0 or later), outbound TCP 443 from the
+nodes, and nodes in the file systems' Region.
+
+```sh
+export KUBECONFIG=$HOME/.kube/config
+go test -v -timeout 0 ./test/e2e/... \
+  -ginkgo.focus="\[endpoint\]" \
+  --cluster-name=$CLUSTER_NAME --region=$REGION \
+  --create-file-system=false --create-s3files-file-system=false
+```
+
+`--create-file-system=false --create-s3files-file-system=false` skips the file systems with mount targets that only
+the other tests use.
+
 ### Running Upgrade Test
 
 The upgrade test verifies that existing mounts survive a driver upgrade and that new mounts work after upgrading. It installs the latest released driver from the public Helm chart, writes data to a volume, upgrades to the new version using the local chart, then confirms that pre-upgrade data is still readable, writes to the existing mount still work, and new mounts can be created and used.

@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/google/uuid"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -234,9 +235,42 @@ func (d *Driver) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest)
 		}
 	}
 
-	localCloud, roleArn, crossAccountDNSEnabled, err = getCloud(req.GetSecrets(), d)
+	// A file system ARN names the file system's account and Region. The access
+	// point is created there, and the volume ID names the file system by ARN, so
+	// nodes mount it by ARN and efs-utils chooses the path at each mount.
+	var fsArn, fsRegion string
+	if strings.HasPrefix(accessPointsOptions.FileSystemId, "arn:") {
+		fsArn = accessPointsOptions.FileSystemId
+		fsId, region, account, arnFsType, err := parseFileSystemArn(fsArn)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "Invalid %v %q: %v", FsId, fsArn, err)
+		}
+		if arnFsType != fsType {
+			return nil, status.Errorf(codes.InvalidArgument, "%v %q names an %v file system, but %v is %q", FsId, fsArn, arnFsType, ProvisioningMode, provisioningMode)
+		}
+		if _, ok := volumeParams[AzName]; ok {
+			return nil, status.Errorf(codes.InvalidArgument, "Parameter %v is not supported with a file system ARN: nodes choose the mount path at mount time", AzName)
+		}
+		// Zone affinity pins pods to the file system's Availability Zone name,
+		// which is not a zone of this cluster for a file system in another Region,
+		// and can be a different physical zone in another account.
+		if enforceZoneAffinity {
+			return nil, status.Errorf(codes.InvalidArgument, "Parameter %v is not supported with a file system ARN: use the file system ID for zone affinity in this cluster's account and Region", EnforceZoneAffinity)
+		}
+		if role := req.GetSecrets()[RoleArn]; role != "" {
+			if parsed, err := arn.Parse(role); err != nil || parsed.AccountID != account {
+				return nil, status.Errorf(codes.InvalidArgument, "%v must be a role in the file system's account %v, got %q", RoleArn, account, role)
+			}
+		}
+		accessPointsOptions.FileSystemId, fsRegion = fsId, region
+	}
+
+	localCloud, roleArn, crossAccountDNSEnabled, err = getCloud(req.GetSecrets(), d, fsRegion)
 	if err != nil {
 		return nil, err
+	}
+	if fsArn != "" && crossAccountDNSEnabled {
+		return nil, status.Errorf(codes.InvalidArgument, "Secret key %v is not supported with a file system ARN: nodes choose the mount path at mount time", CrossAccount)
 	}
 
 	// Parse the StorageClass-driven access point constraints (base path, POSIX
@@ -403,7 +437,9 @@ func (d *Driver) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest)
 
 	volContext := map[string]string{}
 
-	if fsType == util.FileSystemTypeEFS {
+	// Mount target addresses are only resolved for a bare file system ID; a
+	// volume that names its file system by ARN leaves the path to efs-utils.
+	if fsType == util.FileSystemTypeEFS && fsArn == "" {
 		// Enable cross-account dns resolution or fetch mount target Ip for cross-account mount
 		if roleArn != "" {
 			if crossAccountDNSEnabled {
@@ -457,7 +493,7 @@ func (d *Driver) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest)
 	return &csi.CreateVolumeResponse{
 		Volume: &csi.Volume{
 			CapacityBytes:      volSize,
-			VolumeId:           buildVolumeId(fsType, accessPointsOptions.FileSystemId, accessPoint.AccessPointId),
+			VolumeId:           buildVolumeId(fsType, volumeFileSystem(accessPointsOptions.FileSystemId, fsArn), accessPoint.AccessPointId),
 			VolumeContext:      volContext,
 			AccessibleTopology: topology,
 		},
@@ -472,22 +508,26 @@ func (d *Driver) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest)
 		err                    error
 	)
 
-	localCloud, roleArn, crossAccountDNSEnabled, err = getCloud(req.GetSecrets(), d)
-	if err != nil {
-		return nil, err
-	}
-
 	klog.V(4).Infof("DeleteVolume: called with args %+v", util.SanitizeRequest(*req))
 	volId := req.GetVolumeId()
 	if volId == "" {
 		return nil, status.Error(codes.InvalidArgument, "Volume ID not provided")
 	}
 
-	fileSystemId, _, accessPointId, fsType, err := parseVolumeId(volId)
+	volHandle, err := parseVolumeHandle(volId)
 	if err != nil {
 		//Returning success for an invalid volume ID. See here - https://github.com/kubernetes-csi/csi-test/blame/5deb83d58fea909b2895731d43e32400380aae3c/pkg/sanity/controller.go#L733
 		klog.V(5).Infof("DeleteVolume: Failed to parse volumeID: %v, err: %v, returning success", volId, err)
 		return &csi.DeleteVolumeResponse{}, nil
+	}
+	fileSystemId, accessPointId, fsType := volHandle.FsId, volHandle.ApId, volHandle.FsType
+
+	// CreateVolume created the access point in the Region of a file system ARN;
+	// delete it there, with the same provisioner Secret. parseVolumeHandle has
+	// already parsed the ARN, so its Region is known or the ID was rejected.
+	localCloud, roleArn, crossAccountDNSEnabled, err = getCloud(req.GetSecrets(), d, volHandle.FsRegion)
+	if err != nil {
+		return nil, err
 	}
 
 	if accessPointId == "" {
@@ -563,7 +603,8 @@ func (d *Driver) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest)
 
 		//Mount File System at it root and delete access point root directory
 		mountOptions := []string{"tls", "iam"}
-		if fsType == util.FileSystemTypeEFS {
+		// An ARN volume is mounted by ARN, and efs-utils chooses the path.
+		if fsType == util.FileSystemTypeEFS && volHandle.FsArn == "" {
 			if roleArn != "" {
 				if crossAccountDNSEnabled {
 					// Connect via dns rather than mounttargetip
@@ -591,8 +632,9 @@ func (d *Driver) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequest)
 			return nil, status.Errorf(codes.Internal, "Could not check if %q is mounted: %v", fsRoot, err)
 		}
 		if isNotMounted {
-			if err := d.mounter.Mount(fileSystemId, fsRoot, fsType.String(), mountOptions); err != nil {
-				return nil, status.Errorf(codes.Internal, "Could not mount %q at %q: %v", fileSystemId, fsRoot, err)
+			// Mount the file system as the volume ID names it: the ARN for an ARN volume ID.
+			if err := d.mounter.Mount(volHandle.device(), fsRoot, fsType.String(), mountOptions); err != nil {
+				return nil, status.Errorf(codes.Internal, "Could not mount %q at %q: %v", volHandle.device(), fsRoot, err)
 			}
 		}
 
@@ -720,7 +762,10 @@ func (d *Driver) ControllerModifyVolume(ctx context.Context, req *csi.Controller
 	return nil, status.Error(codes.Unimplemented, "")
 }
 
-func getCloud(secrets map[string]string, driver *Driver) (cloud.Cloud, string, bool, error) {
+// getCloud returns the AWS clients for a provisioner call: the driver's own, or
+// new ones when the Secret names a role (awsRoleArn) or region is not the
+// driver's Region. An empty region means the driver's Region.
+func getCloud(secrets map[string]string, driver *Driver, region string) (cloud.Cloud, string, bool, error) {
 
 	var localCloud cloud.Cloud
 	var roleArn string
@@ -746,8 +791,12 @@ func getCloud(secrets map[string]string, driver *Driver) (cloud.Cloud, string, b
 		crossAccountDNSEnabled = false
 	}
 
-	if roleArn != "" {
-		localCloud, err = cloud.NewCloudWithRole(roleArn, externalId, driver.adaptiveRetryMode)
+	if roleArn != "" || (region != "" && region != driver.cloud.GetMetadata().GetRegion()) {
+		newCloud := driver.newCloud
+		if newCloud == nil {
+			newCloud = cloud.NewCloudInRegion
+		}
+		localCloud, err = newCloud(roleArn, externalId, region, driver.adaptiveRetryMode)
 		if err != nil {
 			return nil, "", false, status.Errorf(codes.Unauthenticated, "Unable to initialize aws cloud: %v. Please verify role has the correct AWS permissions for cross account mount", err)
 		}
@@ -987,4 +1036,13 @@ func validateExistingAccessPoint(existingAccessPoint *cloud.AccessPoint, basePat
 	}
 
 	return nil
+}
+
+// volumeFileSystem is the file system part of a volume ID: the ARN when the
+// StorageClass names the file system by ARN, otherwise the file system ID.
+func volumeFileSystem(fileSystemId, fsArn string) string {
+	if fsArn != "" {
+		return fsArn
+	}
+	return fileSystemId
 }
