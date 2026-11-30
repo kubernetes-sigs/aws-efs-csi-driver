@@ -1027,6 +1027,11 @@ func selectMountTargetIPFromMap(ipMap map[string]string, m cloud.MetadataService
 		return ip
 	}
 	if ip, ok := ipMap[nodeAZ]; ok && nodeAZ != "" {
+		if nodeAZId != "" {
+			// The map has no key for the node's AZ ID. The AZ name can map to a different
+			// physical AZ when the mount targets belong to another AWS account.
+			klog.Warningf("No mount target IP for node AZ ID %q, falling back to AZ name %s (IP %s), which may be a different physical AZ in a cross-account setup", nodeAZId, nodeAZ, ip)
+		}
 		klog.V(2).Infof("Selected mount target IP %s by AZ name %s", ip, nodeAZ)
 		return ip
 	}

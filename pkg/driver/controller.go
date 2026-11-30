@@ -457,7 +457,8 @@ func (d *Driver) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest)
 				volContext[MountTargetIp] = mountTarget.IPAddress
 			} else {
 				// No az specified and crossaccount DNS disabled: fetch all mount targets
-				// and pass the AZ ID→IP map so each node can pick its own AZ's mount target.
+				// and pass the AZ→IP map, keyed by both AZ ID and AZ name, so each node can
+				// pick its own AZ's mount target.
 				ipMapJSON, err := buildMountTargetIPMap(ctx, localCloud, accessPointsOptions.FileSystemId)
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "Failed to build mount target IP map for file system %v: %v", accessPointsOptions.FileSystemId, err)
