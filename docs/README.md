@@ -11,7 +11,7 @@
 
 The Amazon EFS Container Storage Interface (CSI) driver allows Kubernetes clusters running on AWS to mount [Amazon EFS](https://aws.amazon.com/efs/) and [Amazon S3 file systems](https://aws.amazon.com/s3/features/files/) starting with version `3.0.0` or above as persistent volumes. The client includes a mount helper program that simplifies mounting Amazon EFS and Amazon S3 file systems and enables Amazon CloudWatch metrics to monitor your file system's mount status.
 
-> **Note:** The latest release version may not include the most recent code changes in master branch. Please check the [changelog](../CHANGELOG-3.x.md) for updates included in the corresponding release versions.
+> **Note:** The latest release version may not include the most recent code changes in master branch. Please check the [changelog](../CHANGELOG-4.x.md) for updates included in the corresponding release versions.
 
 ## Features
 Amazon EFS CSI driver supports dynamic provisioning and static provisioning.
@@ -62,8 +62,8 @@ CVE fixes are only included in future releases; previously released versions are
 ### Latest ECR Image
 | Tag    | Registry | Image                                                                     |
 |--------|----------|---------------------------------------------------------------------------|
-| v3.6.0 | [Public ECR](https://gallery.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver) | public.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver:v3.6.0            |
-| v3.6.0 | [EKS Private ECR](https://docs.aws.amazon.com/eks/latest/userguide/add-ons-images.html) | {account-id}.dkr.ecr.{region}.amazonaws.com/eks/aws-efs-csi-driver:v3.6.0 |
+| v4.0.0 | [Public ECR](https://gallery.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver) | public.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver:v4.0.0            |
+| v4.0.0 | [EKS Private ECR](https://docs.aws.amazon.com/eks/latest/userguide/add-ons-images.html) | {account-id}.dkr.ecr.{region}.amazonaws.com/eks/aws-efs-csi-driver:v4.0.0 |
 
 **Note**  
 You can find previous efs-csi-driver versions' images from [here](https://gallery.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver)
