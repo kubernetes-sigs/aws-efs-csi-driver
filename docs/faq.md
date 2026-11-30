@@ -32,46 +32,6 @@ This is a resource configuration issue. Under high write workloads, the kernel a
 * IAM policy prerequisites to use this feature :  
   Allow ```elasticfilesystem:DescribeMountTargets``` and ```ec2:DescribeAvailabilityZones``` actions in your policy attached to the Amazon EKS service account role, refer to example policy [here](https://github.com/kubernetes-sigs/aws-efs-csi-driver/blob/master/docs/iam-policy-example.json#L9-L10).
 
-
-## Invalid STS FIPS regional endpoint workaround for non-US and Canada regions
-FIPS endpoints are not supported for non-US and Canada regions since it is a US and Canadian government standard. If you have to use FIPS-enabled communication in regions without FIPS endpoints support, we provide a workaround at your own risk:
-
-### Use non-FIPS endpoint in control plane but still enable FIPS in data plane in efs-utils
-In `controller-deployment.yaml`, remove `AWS_USE_FIPS_ENDPOINT` from `env`:
-```yaml
-# Remove:
-# - name: AWS_USE_FIPS_ENDPOINT
-#   value: "true"
-```
-
-In `node-daemonset.yaml`, remove `AWS_USE_FIPS_ENDPOINT` and add `FIPS_ENABLED` in `env`:
-```yaml
-# Remove:
-# - name: AWS_USE_FIPS_ENDPOINT
-#   value: "true"
-
-# Add:
-- name: FIPS_ENABLED
-  value: "true"
-```
-
-#### Helm upgrade example
-
-```bash
-helm upgrade --install aws-efs-csi-driver \
-  --namespace kube-system \
-  --version 4.0.1 \
-  --set useFIPS=false \
-  --set node.env[0].name=FIPS_ENABLED \
-  --set-string node.env[0].value=true \
-  aws-efs-csi-driver/aws-efs-csi-driver
-```
-
-This configuration uses standard (non-FIPS) endpoints for control plane API calls to EFS and STS (avoiding regional FIPS endpoint availability issues) while maintaining full FIPS compliance for data plane mount traffic in [efs-utils](https://github.com/aws/efs-utils?tab=readme-ov-file#enabling-fips-mode) through three layers:
-- s2n-tls library in FIPS mode for FIPS-compliant TLS operations
-- Security policy restricting TLS handshake negotiation to FIPS-approved algorithms only
-- FIPS-validated cryptography module: AWS-LC-FIPS (CSI driver v2.1.15+) or OpenSSL compiled with FIPS-validated libcrypto and FIPS enabled at OS level (CSI driver v2.1.14 or lower versions); runtime switch between FIPS and non-FIPS is not supported for cryptograhy module. 
-
 ## Cross-account: what happens if a mount target's AZ goes down?
 
 It depends on which provisioning mode you used (see the [cross-account mount example](../examples/kubernetes/efs/cross_account_mount/README.md) and [parameters reference](parameters.md#cross-account-provisioning)):
