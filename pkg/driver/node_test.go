@@ -42,6 +42,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/klog/v2"
 )
 
 const (
@@ -2934,6 +2935,37 @@ func TestSelectMountTargetIPFromMap(t *testing.T) {
 				if got := selectMountTargetIPFromMap(tc.ipMap, m); got != tc.expectedIP {
 					t.Fatalf("selectMountTargetIPFromMap() = %q, want %q", got, tc.expectedIP)
 				}
+			}
+		})
+	}
+}
+
+// TestSelectMountTargetIPFromMapAZNameWarning checks that an AZ name match logs a
+// warning only when the node has an AZ ID that the map does not contain: in a
+// cross-account setup the AZ name can be a different physical AZ. Nodes without an
+// AZ ID (older nodes, ECS) are expected to match by name and log no warning.
+func TestSelectMountTargetIPFromMapAZNameWarning(t *testing.T) {
+	const warning = "falling back to AZ name"
+	testCases := []struct {
+		name        string
+		nodeAZId    string
+		ipMap       map[string]string
+		wantWarning bool
+	}{
+		{name: "AZ ID not in map", nodeAZId: "usw2-az9", ipMap: map[string]string{"us-west-2a": "10.0.1.1"}, wantWarning: true},
+		{name: "node without AZ ID", nodeAZId: "", ipMap: map[string]string{"us-west-2a": "10.0.1.1"}, wantWarning: false},
+		{name: "AZ ID match", nodeAZId: "usw2-az1", ipMap: map[string]string{"usw2-az1": "10.0.1.1", "us-west-2a": "10.0.1.1"}, wantWarning: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureKlog(t)
+			m := &mockMetadata{availabilityZone: "us-west-2a", availabilityZoneId: tc.nodeAZId}
+			if got := selectMountTargetIPFromMap(tc.ipMap, m); got != "10.0.1.1" {
+				t.Fatalf("selectMountTargetIPFromMap() = %q, want %q", got, "10.0.1.1")
+			}
+			klog.Flush()
+			if got := strings.Contains(logs.String(), warning); got != tc.wantWarning {
+				t.Fatalf("warning %q logged = %t, want %t; logs:\n%s", warning, got, tc.wantWarning, logs.String())
 			}
 		})
 	}
