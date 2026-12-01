@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -5381,6 +5382,69 @@ func TestDeleteVolume(t *testing.T) {
 			},
 		},
 		{
+			// Cross-account cleanup mount without crossaccount DNS: the mount target IP is
+			// selected with the controller's AZ ID. In the EFS account us-east-1a is use1-az1,
+			// but the controller's us-east-1a is use1-az2, so the mount target in us-east-1b
+			// (use1-az2) must be used.
+			name: "Success: x-account deleteAccessPointRootDir selects mount target by controller AZ ID",
+			testFunc: func(t *testing.T) {
+				mockCtl := gomock.NewController(t)
+				mockCloud := mocks.NewMockCloud(mockCtl)
+				mockRoleCloud := mocks.NewMockCloud(mockCtl)
+				mockMounter := mocks.NewMockMounter(mockCtl)
+
+				driver := &Driver{
+					endpoint:                 endpoint,
+					cloud:                    mockCloud,
+					mounter:                  mockMounter,
+					gidAllocator:             NewGidAllocator(),
+					lockManager:              NewLockManagerMap(),
+					tags:                     parseTagsFromStr(""),
+					deleteAccessPointRootDir: true,
+					newCloud: func(roleArn, externalId, region string, adaptiveRetryMode bool) (cloud.Cloud, error) {
+						return mockRoleCloud, nil
+					},
+				}
+
+				secrets := map[string]string{}
+				secrets["awsRoleArn"] = "arn:aws:iam::1234567890:role/EFSCrossAccountRole"
+
+				req := &csi.DeleteVolumeRequest{
+					VolumeId: volumeId,
+					Secrets:  secrets,
+				}
+
+				accessPoint := &cloud.AccessPoint{
+					AccessPointId:      apId,
+					FileSystemId:       fsId,
+					AccessPointRootDir: "/testDir",
+					CapacityGiB:        0,
+				}
+				mountTargets := []*cloud.MountTarget{
+					{AZName: "us-east-1a", AZId: "use1-az1", IPAddress: "10.0.1.10"},
+					{AZName: "us-east-1b", AZId: "use1-az2", IPAddress: "10.0.2.10"},
+				}
+				expectedMountOptions := []string{"tls", "iam", "mounttargetip=10.0.2.10"}
+
+				ctx := context.Background()
+				mockCloud.EXPECT().GetMetadata().Return(&mockMetadata{availabilityZone: "us-east-1a", availabilityZoneId: "use1-az2"}).AnyTimes()
+				mockRoleCloud.EXPECT().DescribeAccessPoint(gomock.Eq(ctx), gomock.Eq(apId), gomock.Eq(fsId), gomock.Eq(util.FileSystemTypeEFS)).Return(accessPoint, nil)
+				mockRoleCloud.EXPECT().DescribeAvailableMountTargets(gomock.Eq(ctx), gomock.Eq(fsId)).Return(mountTargets, nil)
+				mockRoleCloud.EXPECT().DeleteAccessPoint(gomock.Eq(ctx), gomock.Eq(apId), gomock.Eq(util.FileSystemTypeEFS)).Return(nil)
+				mockMounter.EXPECT().MakeDir(gomock.Any()).Return(nil)
+				mockMounter.EXPECT().IsLikelyNotMountPoint(gomock.Any()).Return(true, nil)
+				mockMounter.EXPECT().Mount(gomock.Eq(fsId), gomock.Any(), gomock.Eq("efs"), gomock.Eq(expectedMountOptions)).Return(nil)
+				mockMounter.EXPECT().Stat(gomock.Any()).Return(nil, os.ErrNotExist)
+				mockMounter.EXPECT().Unmount(gomock.Any()).Return(nil)
+
+				_, err := driver.DeleteVolume(ctx, req)
+				if err != nil {
+					t.Fatalf("DeleteVolume failed: %v", err)
+				}
+				mockCtl.Finish()
+			},
+		},
+		{
 			name: "Fail: Cannot assume role for x-account",
 			testFunc: func(t *testing.T) {
 				mockCtl := gomock.NewController(t)
@@ -6021,10 +6085,11 @@ func randStringBytes(n int) string {
 
 func TestSelectMountTargetIP(t *testing.T) {
 	tests := []struct {
-		name         string
-		mountTargets []*cloud.MountTarget
-		preferredAZ  string
-		expectedIP   string
+		name          string
+		mountTargets  []*cloud.MountTarget
+		preferredAZId string
+		preferredAZ   string
+		expectedIP    string
 	}{
 		{
 			name:         "empty mount targets",
@@ -6067,11 +6132,54 @@ func TestSelectMountTargetIP(t *testing.T) {
 			preferredAZ: "us-west-2c",
 			expectedIP:  "10.0.1.1",
 		},
+		{
+			// Cross-account: the controller's AZ name points to a different physical AZ
+			// in the EFS account. The AZ ID match must win over the AZ name match.
+			name: "preferred AZ ID wins over AZ name",
+			mountTargets: []*cloud.MountTarget{
+				{AZName: "eu-west-1a", AZId: "euw1-az3", IPAddress: "10.50.1.99"},
+				{AZName: "eu-west-1b", AZId: "euw1-az1", IPAddress: "10.50.2.128"},
+				{AZName: "eu-west-1c", AZId: "euw1-az2", IPAddress: "10.50.3.74"},
+			},
+			preferredAZId: "euw1-az2",
+			preferredAZ:   "eu-west-1a",
+			expectedIP:    "10.50.3.74",
+		},
+		{
+			name: "preferred AZ ID not found falls back to AZ name",
+			mountTargets: []*cloud.MountTarget{
+				{AZName: "us-west-2a", AZId: "usw2-az1", IPAddress: "10.0.1.1"},
+				{AZName: "us-west-2b", AZId: "usw2-az2", IPAddress: "10.0.2.1"},
+			},
+			preferredAZId: "usw2-az9",
+			preferredAZ:   "us-west-2b",
+			expectedIP:    "10.0.2.1",
+		},
+		{
+			name: "neither AZ ID nor AZ name found falls back to first",
+			mountTargets: []*cloud.MountTarget{
+				{AZName: "us-west-2a", AZId: "usw2-az1", IPAddress: "10.0.1.1"},
+				{AZName: "us-west-2b", AZId: "usw2-az2", IPAddress: "10.0.2.1"},
+			},
+			preferredAZId: "usw2-az9",
+			preferredAZ:   "us-west-2d",
+			expectedIP:    "10.0.1.1",
+		},
+		{
+			name: "empty preferred AZ ID does not match mount targets without AZ ID",
+			mountTargets: []*cloud.MountTarget{
+				{AZName: "us-west-2a", IPAddress: "10.0.1.1"},
+				{AZName: "us-west-2b", IPAddress: "10.0.2.1"},
+			},
+			preferredAZId: "",
+			preferredAZ:   "us-west-2b",
+			expectedIP:    "10.0.2.1",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result := selectMountTargetIP(tc.mountTargets, tc.preferredAZ)
+			result := selectMountTargetIP(tc.mountTargets, tc.preferredAZId, tc.preferredAZ)
 			if result != tc.expectedIP {
 				t.Errorf("selectMountTargetIP() = %q, want %q", result, tc.expectedIP)
 			}
@@ -6089,19 +6197,43 @@ func TestBuildMountTargetIPMap(t *testing.T) {
 		expectedMap  map[string]string
 	}{
 		{
-			name: "success: multiple mount targets",
+			name: "success: multiple mount targets keyed by AZ ID and AZ name",
 			mountTargets: []*cloud.MountTarget{
-				{AZName: "us-west-2a", IPAddress: "10.0.1.1"},
-				{AZName: "us-west-2b", IPAddress: "10.0.2.1"},
+				{AZName: "us-west-2a", AZId: "usw2-az1", IPAddress: "10.0.1.1"},
+				{AZName: "us-west-2b", AZId: "usw2-az2", IPAddress: "10.0.2.1"},
 			},
-			expectedMap: map[string]string{"us-west-2a": "10.0.1.1", "us-west-2b": "10.0.2.1"},
+			expectedMap: map[string]string{
+				"usw2-az1": "10.0.1.1", "us-west-2a": "10.0.1.1",
+				"usw2-az2": "10.0.2.1", "us-west-2b": "10.0.2.1",
+			},
 		},
 		{
 			name: "success: single mount target",
 			mountTargets: []*cloud.MountTarget{
-				{AZName: "us-west-2a", IPAddress: "10.0.1.1"},
+				{AZName: "us-west-2a", AZId: "usw2-az1", IPAddress: "10.0.1.1"},
 			},
-			expectedMap: map[string]string{"us-west-2a": "10.0.1.1"},
+			expectedMap: map[string]string{"usw2-az1": "10.0.1.1", "us-west-2a": "10.0.1.1"},
+		},
+		{
+			name: "success: AZ names map to different AZ IDs (cross-account), keys are AZ IDs and AZ names",
+			mountTargets: []*cloud.MountTarget{
+				{AZName: "eu-west-1a", AZId: "euw1-az3", IPAddress: "10.50.1.99"},
+				{AZName: "eu-west-1b", AZId: "euw1-az1", IPAddress: "10.50.2.128"},
+				{AZName: "eu-west-1c", AZId: "euw1-az2", IPAddress: "10.50.3.74"},
+			},
+			expectedMap: map[string]string{
+				"euw1-az3": "10.50.1.99", "eu-west-1a": "10.50.1.99",
+				"euw1-az1": "10.50.2.128", "eu-west-1b": "10.50.2.128",
+				"euw1-az2": "10.50.3.74", "eu-west-1c": "10.50.3.74",
+			},
+		},
+		{
+			name: "success: empty AZ ID or AZ name is not written as a key",
+			mountTargets: []*cloud.MountTarget{
+				{AZName: "us-west-2a", AZId: "", IPAddress: "10.0.1.1"},
+				{AZName: "", AZId: "usw2-az2", IPAddress: "10.0.2.1"},
+			},
+			expectedMap: map[string]string{"us-west-2a": "10.0.1.1", "usw2-az2": "10.0.2.1"},
 		},
 		{
 			name:        "failure: DescribeAvailableMountTargets returns error",
