@@ -1224,9 +1224,6 @@ func TestNodeGetVolumeStats(t *testing.T) {
 	)
 	makeDir(validPath)
 
-	//reset jitter to 0 for testing
-	jitter = time.Duration(0)
-
 	testCases := []struct {
 		name             string
 		req              *csi.NodeGetVolumeStatsRequest
@@ -1305,12 +1302,24 @@ func TestNodeGetVolumeStats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var driver *Driver
 			var ctx context.Context
-			var _ *mocks.MockMounter
+			var mounter *mocks.MockMounter
 
 			//setup
 			mockCtrl := gomock.NewController(t)
 			defer mockCtrl.Finish()
-			_, driver, ctx = setup(mockCtrl, NewVolStatter(), true, UnsetMaxInflightMountCounts)
+			statter := NewVolStatter().(*VolStatterImpl)
+			statter.scanJitter = 0
+			mounter, driver, ctx = setup(mockCtrl, statter, true, UnsetMaxInflightMountCounts)
+			if tc.req.VolumePath == validPath {
+				mounter.EXPECT().GetDeviceName(validPath).Return("mock-efs", 1, nil)
+				t.Cleanup(func() {
+					drainCtx, cancel := context.WithTimeout(ctx, time.Second)
+					defer cancel()
+					if err := driver.volStatter.drainTarget(drainCtx, validPath); err != nil {
+						t.Errorf("drain test stats: %v", err)
+					}
+				})
+			}
 
 			if tc.updateCache {
 				mu.Lock()

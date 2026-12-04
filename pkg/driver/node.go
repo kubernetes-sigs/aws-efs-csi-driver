@@ -389,6 +389,17 @@ func (d *Driver) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublish
 	}
 	defer d.inFlightUnpublish.Delete(key)
 
+	if d.volStatter != nil {
+		// The collector can retain a descriptor during a synchronous NFS
+		// call. Keep new work blocked across retries if the drain times out.
+		drainCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := d.volStatter.drainTarget(drainCtx, key)
+		cancel()
+		if err != nil {
+			return nil, status.Errorf(codes.Aborted, "Volume stats still active for target %q: %v", target, err)
+		}
+	}
+
 	if d.forceUnmountAfterTimeout {
 		klog.V(5).Infof("NodeUnpublishVolume: will retry unmount %s with force after timeout %v", target, d.unmountTimeout)
 		err := d.mounter.UnmountWithForce(target, d.unmountTimeout)
@@ -411,6 +422,9 @@ func (d *Driver) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublish
 		if refCount == 0 {
 			klog.V(5).Infof("NodeUnpublishVolume: %s target not mounted", target)
 			d.removeEfsMeta(target)
+			if d.volStatter != nil {
+				d.volStatter.forgetTarget(key)
+			}
 			return &csi.NodeUnpublishVolumeResponse{}, nil
 		}
 
@@ -423,25 +437,25 @@ func (d *Driver) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublish
 
 	klog.V(5).Infof("NodeUnpublishVolume: %s unmounted", target)
 
+	volID := req.GetVolumeId()
 	d.removeEfsMeta(target)
-
-	//TODO: If `du` is running on a volume, unmount waits for it to complete. We should stop `du` on unmount in the future for NodeUnpublish
-	//Decrement Volume ID counter and evict cache if counter is 0.
+	if d.volStatter != nil {
+		d.volStatter.forgetTarget(target)
+	}
 	if d.volMetricsOptIn {
 		volumeIdCounterMu.Lock()
-		if value, ok := volumeIdCounter[req.GetVolumeId()]; ok {
-			value -= 1
-			if value < 1 {
-				klog.V(4).Infof("Evicting vol ID: %v, vol path : %v from cache", req.VolumeId, target)
-				d.volStatter.removeFromCache(req.VolumeId)
-				delete(volumeIdCounter, req.GetVolumeId())
+		defer volumeIdCounterMu.Unlock()
+		if value, ok := volumeIdCounter[volID]; ok {
+			if value <= 1 {
+				if d.volStatter != nil {
+					d.volStatter.removeFromCache(volID)
+				}
+				delete(volumeIdCounter, volID)
 			} else {
-				volumeIdCounter[req.GetVolumeId()] = value
+				volumeIdCounter[volID] = value - 1
 			}
 		}
-		volumeIdCounterMu.Unlock()
 	}
-
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
@@ -458,19 +472,28 @@ func (d *Driver) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeS
 		return nil, status.Error(codes.InvalidArgument, "Volume Path not provided")
 	}
 
-	_, err := os.Stat(target)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, status.Errorf(codes.NotFound, "Volume Path %s does not exist", target)
+	volMetrics, err := d.volStatter.computeVolumeMetrics(volId, target, d.volMetricsRefreshPeriod, d.volMetricsFsRateLimit, func(verified bool) error {
+		if _, err := os.Stat(target); err != nil {
+			if os.IsNotExist(err) {
+				return status.Errorf(codes.NotFound, "Volume Path %s does not exist", target)
+			}
+			return status.Errorf(codes.Internal, "Failed to invoke stat on volume path %s: %v", target, err)
 		}
-
-		return nil, status.Errorf(codes.Internal, "Failed to invoke stat on volume path %s: %v", target, err)
-	}
-
-	volMetrics, err := d.volStatter.computeVolumeMetrics(volId, target, d.volMetricsRefreshPeriod, d.volMetricsFsRateLimit)
-
+		if !verified {
+			// A stale stats RPC can arrive after successful unmount but before
+			// kubelet removes the directory. Never scan the underlying path.
+			_, refs, err := d.mounter.GetDeviceName(target)
+			if err != nil {
+				return status.Errorf(codes.Internal, "Could not check stats mount %q: %v", target, err)
+			}
+			if refs == 0 {
+				return status.Errorf(codes.NotFound, "Volume Path %s is not mounted", target)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Could not get metrics: %v ", err)
+		return nil, err
 	}
 
 	return &csi.NodeGetVolumeStatsResponse{
