@@ -2,6 +2,28 @@ apiVersion: v1
 entries:
   aws-efs-csi-driver:
   - apiVersion: v2
+    appVersion: 4.0.1
+    created: "2026-12-16T18:52:48.122216598Z"
+    description: A Helm chart for AWS EFS CSI Driver
+    digest: 074f85f7596afda4c5e0c912c71a5db8784ef9743bfd1e0732c529a758842cd0
+    home: https://github.com/kubernetes-sigs/aws-efs-csi-driver
+    keywords:
+    - aws
+    - efs
+    - csi
+    kubeVersion: '>=1.17.0-0'
+    maintainers:
+    - name: leakingtapan
+      url: https://github.com/leakingtapan
+    - name: krmichel
+      url: https://github.com/krmichel
+    name: aws-efs-csi-driver
+    sources:
+    - https://github.com/kubernetes-sigs/aws-efs-csi-driver
+    urls:
+    - https://github.com/kubernetes-sigs/aws-efs-csi-driver/releases/download/helm-chart-aws-efs-csi-driver-5.0.1/aws-efs-csi-driver-5.0.1.tgz
+    version: 5.0.1
+  - apiVersion: v2
     appVersion: 4.0.0
     created: "2026-11-30T01:16:41.084326957Z"
     description: A Helm chart for AWS EFS CSI Driver
@@ -2164,4 +2186,4 @@ entries:
     urls:
     - https://github.com/kubernetes-sigs/aws-efs-csi-driver/releases/download/v1.0.0/helm-chart.tgz
     version: 0.1.0
-generated: "2026-11-30T01:16:41.085218823Z"
+generated: "2026-12-16T18:52:48.122585452Z"
