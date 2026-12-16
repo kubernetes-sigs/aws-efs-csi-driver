@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"crypto/fips140"
 	"flag"
 	"fmt"
 	"os"
@@ -71,6 +72,8 @@ func main() {
 		r.InitializeAPIMetrics()
 		r.InitializeMetricsHandler(*options.HTTPEndpoint, "/metrics", *options.MetricsCertFile, *options.MetricsKeyFile)
 	}
+
+	klog.InfoS("Go Cryptographic Module", "fips140Enabled", fips140.Enabled())
 
 	drv := driver.NewDriver(options, etcAmazonEfs)
 	if err := drv.Run(); err != nil {

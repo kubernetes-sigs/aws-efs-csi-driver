@@ -124,6 +124,8 @@ spec:
             {{- if .Values.useFIPS }}
             - name: AWS_USE_FIPS_ENDPOINT
               value: "true"
+            - name: GODEBUG
+              value: fips140=on
             {{- end }}
             {{- if .Values.node.serviceAccount.disableMutation }}
             - name: DISABLE_TAINT_WATCHER
@@ -195,6 +197,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            {{- if .Values.useFIPS }}
+            - name: GODEBUG
+              value: fips140=on
+            {{- end }}
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
@@ -222,6 +228,11 @@ spec:
             - --csi-address=/csi/csi.sock
             - --health-port={{ .Values.node.healthPort }}
             - --v={{ .Values.node.logLevel }}
+          {{- if .Values.useFIPS }}
+          env:
+            - name: GODEBUG
+              value: fips140=on
+          {{- end }}
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi

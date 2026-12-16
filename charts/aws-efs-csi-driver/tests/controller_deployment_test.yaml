@@ -230,6 +230,36 @@ tests:
           content:
             name: FOO
             value: bar
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+
+  - it: does not set GODEBUG on any container when useFIPS is false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
 
   - it: exposes metrics and prometheus annotations when enableMetrics is true
     set:

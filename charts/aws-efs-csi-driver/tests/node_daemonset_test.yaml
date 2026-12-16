@@ -114,7 +114,7 @@ tests:
             name: DISABLE_TAINT_WATCHER
             value: "true"
 
-  - it: adds the FIPS endpoint env variable when useFIPS is true
+  - it: adds the FIPS env variables to every container when useFIPS is true
     set:
       useFIPS: true
     asserts:
@@ -123,6 +123,36 @@ tests:
           content:
             name: AWS_USE_FIPS_ENDPOINT
             value: "true"
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+
+  - it: does not set GODEBUG on any container when useFIPS is false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
 
   - it: derives every kubelet path from node.kubeletPath
     set:
