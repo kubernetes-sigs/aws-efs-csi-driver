@@ -5,6 +5,9 @@
 nameOverride: ""
 fullnameOverride: ""
 
+# Use AWS FIPS endpoints and turn on FIPS mode: efs-utils/efs-proxy for mounts, and the
+# Go Cryptographic Module (GODEBUG=fips140=on) for the driver and every sidecar.
+# Only supported in regions with FIPS endpoints. See docs/fips.md.
 useFIPS: false
 
 portRangeUpperBound: "21049"

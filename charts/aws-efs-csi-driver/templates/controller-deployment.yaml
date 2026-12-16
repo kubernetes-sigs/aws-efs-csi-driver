@@ -122,6 +122,8 @@ spec:
             {{- if .Values.useFIPS }}
             - name: AWS_USE_FIPS_ENDPOINT
               value: "true"
+            - name: GODEBUG
+              value: fips140=on
             {{- end }}
             - name: PORT_RANGE_UPPER_BOUND
               value: "{{ .Values.portRangeUpperBound }}"
@@ -194,6 +196,10 @@ spec:
           env:
             - name: ADDRESS
               value: /var/lib/csi/sockets/pluginproxy/csi.sock
+            {{- if .Values.useFIPS }}
+            - name: GODEBUG
+              value: fips140=on
+            {{- end }}
             {{- with .Values.sidecars.csiProvisioner.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -219,6 +225,11 @@ spec:
           args:
             - --csi-address=/csi/csi.sock
             - --health-port={{ .Values.controller.healthPort }}
+          {{- if .Values.useFIPS }}
+          env:
+            - name: GODEBUG
+              value: fips140=on
+          {{- end }}
           volumeMounts:
             - name: socket-dir
               mountPath: /csi
