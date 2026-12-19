@@ -37,7 +37,7 @@ spec:
         - name: efs-plugin
           securityContext:
             privileged: true
-          image: public.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver:v4.0.0
+          image: public.ecr.aws/efs-csi-driver/amazon/aws-efs-csi-driver:v4.0.1
           imagePullPolicy: IfNotPresent
           args:
             - --endpoint=$(CSI_ENDPOINT)
@@ -70,7 +70,7 @@ spec:
             periodSeconds: 10
             failureThreshold: 5
         - name: csi-provisioner
-          image: public.ecr.aws/csi-components/csi-provisioner:v6.4.0-eksbuild.6
+          image: public.ecr.aws/csi-components/csi-provisioner:v6.4.1-eksbuild.1
           imagePullPolicy: IfNotPresent
           args:
             - --csi-address=$(ADDRESS)
@@ -90,7 +90,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
         - name: liveness-probe
-          image: public.ecr.aws/csi-components/livenessprobe:v2.20.0-eksbuild.6
+          image: public.ecr.aws/csi-components/livenessprobe:v2.20.1-eksbuild.1
           imagePullPolicy: IfNotPresent
           args:
             - --csi-address=/csi/csi.sock
