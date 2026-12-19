@@ -396,7 +396,11 @@ func (d *Driver) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublish
 		err := d.volStatter.drainTarget(drainCtx, key)
 		cancel()
 		if err != nil {
-			return nil, status.Errorf(codes.Aborted, "Volume stats still active for target %q: %v", target, err)
+			if !d.forceUnmountAfterTimeout || ctx.Err() != nil {
+				return nil, status.Errorf(codes.Aborted, "Volume stats still active for target %q: %v", target, err)
+			}
+			// A stuck NFS scan must not block the configured force-unmount fallback.
+			klog.Warningf("NodeUnpublishVolume: volume stats still active for target %q (%v), continuing with force unmount enabled", target, err)
 		}
 	}
 
