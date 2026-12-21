@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -1205,6 +1206,54 @@ func TestNodeUnpublishVolumeRejectsConcurrentCallForSameTarget(t *testing.T) {
 	}
 }
 
+func TestNodeUnpublishVolumeWithHungStats(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		force  bool
+		cancel bool
+		want   codes.Code
+	}{
+		{name: "normal unmount retries later", want: codes.Aborted},
+		{name: "force unmount runs after drain timeout", force: true, want: codes.OK},
+		{name: "canceled request retries later", force: true, cancel: true, want: codes.Aborted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			metaDir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				statter := NewVolStatter().(*VolStatterImpl)
+				mockMounter, driver, ctx := setup(gomock.NewController(t), statter, true, UnsetMaxInflightMountCounts)
+				driver.metaDir = metaDir
+				driver.forceUnmountAfterTimeout = tt.force
+				driver.unmountTimeout = DefaultUnmountTimeout
+
+				// Hold a stats worker open throughout unpublish, as if its NFS call never returned.
+				mu.Lock()
+				worker := statter.target(targetPath)
+				worker.acquire()
+				mu.Unlock()
+				defer func() {
+					mu.Lock()
+					worker.release()
+					mu.Unlock()
+				}()
+
+				if tt.cancel {
+					requestCtx, cancel := context.WithCancel(ctx)
+					cancel()
+					ctx = requestCtx
+				}
+				if tt.want == codes.OK {
+					mockMounter.EXPECT().UnmountWithForce(targetPath, DefaultUnmountTimeout).Return(nil)
+				}
+				req := &csi.NodeUnpublishVolumeRequest{VolumeId: volumeId, TargetPath: targetPath}
+				if _, err := driver.NodeUnpublishVolume(ctx, req); status.Code(err) != tt.want {
+					t.Fatalf("NodeUnpublishVolume returned %v, want %v", err, tt.want)
+				}
+			})
+		})
+	}
+}
+
 func TestNodeGetVolumeStats(t *testing.T) {
 	var (
 		validPath   = "/tmp/target"
@@ -1223,9 +1272,6 @@ func TestNodeGetVolumeStats(t *testing.T) {
 		}
 	)
 	makeDir(validPath)
-
-	//reset jitter to 0 for testing
-	jitter = time.Duration(0)
 
 	testCases := []struct {
 		name             string
@@ -1305,12 +1351,24 @@ func TestNodeGetVolumeStats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var driver *Driver
 			var ctx context.Context
-			var _ *mocks.MockMounter
+			var mounter *mocks.MockMounter
 
 			//setup
 			mockCtrl := gomock.NewController(t)
 			defer mockCtrl.Finish()
-			_, driver, ctx = setup(mockCtrl, NewVolStatter(), true, UnsetMaxInflightMountCounts)
+			statter := NewVolStatter().(*VolStatterImpl)
+			statter.scanJitter = 0
+			mounter, driver, ctx = setup(mockCtrl, statter, true, UnsetMaxInflightMountCounts)
+			if tc.req.VolumePath == validPath {
+				mounter.EXPECT().GetDeviceName(validPath).Return("mock-efs", 1, nil)
+				t.Cleanup(func() {
+					drainCtx, cancel := context.WithTimeout(ctx, time.Second)
+					defer cancel()
+					if err := driver.volStatter.drainTarget(drainCtx, validPath); err != nil {
+						t.Errorf("drain test stats: %v", err)
+					}
+				})
+			}
 
 			if tc.updateCache {
 				mu.Lock()
