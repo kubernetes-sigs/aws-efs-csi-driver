@@ -106,6 +106,10 @@ spec:
             timeoutSeconds: 3
             periodSeconds: 2
             failureThreshold: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
         - name: csi-driver-registrar
           image: public.ecr.aws/csi-components/csi-node-driver-registrar:v2.18.1-eksbuild.1
           imagePullPolicy: IfNotPresent
@@ -141,6 +145,10 @@ spec:
             timeoutSeconds: 3
             periodSeconds: 10
             failureThreshold: 3
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -154,6 +162,10 @@ spec:
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

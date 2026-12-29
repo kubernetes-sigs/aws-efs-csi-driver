@@ -99,3 +99,23 @@ The controller --cluster-tag-isolation state. The value must be the string
 {{- end -}}
 {{- $state -}}
 {{- end -}}
+
+{{/*
+The resources block of a container, from the first of these that applies:
+1. .resources, if not empty
+2. .fallback (optional), if not empty
+3. the default requests, cpu 10m and memory .defaultMemory, if both are unset
+Otherwise, for example for {}, it renders nothing.
+*/}}
+{{- define "aws-efs-csi-driver.resources" -}}
+{{- $resources := .resources -}}
+{{- if and (empty $resources) .fallback -}}
+{{- $resources = .fallback -}}
+{{- else if and (kindIs "invalid" $resources) (kindIs "invalid" .fallback) -}}
+{{- $resources = dict "requests" (dict "cpu" "10m" "memory" .defaultMemory) -}}
+{{- end -}}
+{{- with $resources -}}
+resources:
+  {{- toYaml . | nindent 2 }}
+{{- end -}}
+{{- end -}}

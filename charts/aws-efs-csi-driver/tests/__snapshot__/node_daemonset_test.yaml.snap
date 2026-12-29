@@ -79,6 +79,10 @@ renders a daemonset with the default values:
                 - containerPort: 9809
                   name: healthz
                   protocol: TCP
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
               securityContext:
                 privileged: true
               volumeMounts:
@@ -123,6 +127,10 @@ renders a daemonset with the default values:
                 - containerPort: 9810
                   name: registrar-hz
                   protocol: TCP
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
@@ -138,6 +146,10 @@ renders a daemonset with the default values:
               image: public.ecr.aws/csi-components/livenessprobe:v0.0.0
               imagePullPolicy: IfNotPresent
               name: liveness-probe
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
