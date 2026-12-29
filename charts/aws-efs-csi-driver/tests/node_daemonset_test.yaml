@@ -368,3 +368,114 @@ tests:
           content: --http-endpoint=127.0.0.1:9810
       - notExists:
           path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].livenessProbe
+
+  - it: requests resources on every container by default
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+
+  - it: applies node.resources to efs-plugin only
+    set:
+      controller:
+        resources:
+          requests:
+            cpu: 100m
+      node:
+        resources:
+          limits:
+            memory: 50Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].resources
+          value:
+            limits:
+              memory: 50Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+
+  - it: replaces a sidecar's default requests
+    set:
+      sidecars:
+        nodeDriverRegistrar:
+          resources:
+            limits:
+              memory: 20Mi
+        livenessProbe:
+          resources:
+            limits:
+              memory: 30Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].resources
+          value:
+            limits:
+              memory: 20Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+          value:
+            limits:
+              memory: 30Mi
+
+  - it: treats null as unset
+    set:
+      node:
+        resources: null
+      sidecars:
+        nodeDriverRegistrar:
+          resources: null
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+
+  - it: removes the default requests with {}
+    set:
+      node:
+        resources: {}
+      sidecars:
+        nodeDriverRegistrar:
+          resources: {}
+        livenessProbe:
+          resources: {}
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].resources
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].resources
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources

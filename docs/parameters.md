@@ -178,6 +178,8 @@ Container Memory Limit = ((volume-attach-limit × 12) + (max-inflight-mount-call
 - For 50 volumes and 10 concurrent mounts: `((50 × 12) + (10 × 30)) × 1.5 = 1,350 MiB`
 - Set container memory limit to at least 1.4 GiB
 
+> **Note:** The formula does not cover heavy read and write traffic, which can use far more memory. See the [FAQ](faq.md#default-resource-requests-for-containers).
+
 > **Note:** The 1.5x multiplier provides a safety buffer for other container processes and memory fluctuations.
 
 

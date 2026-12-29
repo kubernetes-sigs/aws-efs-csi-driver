@@ -159,8 +159,8 @@ spec:
             {{- toYaml .Values.controller.startupProbe | nindent 12 }}
           {{- end }}
           {{- end }}
-          {{- with .Values.controller.resources }}
-          resources: {{ toYaml . | nindent 12 }}
+          {{- with include "aws-efs-csi-driver.resources" (dict "resources" .Values.controller.resources "defaultMemory" "40Mi") }}
+          {{- . | nindent 10 }}
           {{- end }}
         - name: csi-provisioner
           image: {{ printf "%s:%s" .Values.sidecars.csiProvisioner.image.repository .Values.sidecars.csiProvisioner.image.tag }}
@@ -206,8 +206,8 @@ spec:
               containerPort: 3302
               protocol: TCP
           {{- end }}
-          {{- with default .Values.controller.resources .Values.sidecars.csiProvisioner.resources }}
-          resources: {{ toYaml . | nindent 12 }}
+          {{- with include "aws-efs-csi-driver.resources" (dict "resources" .Values.sidecars.csiProvisioner.resources "fallback" .Values.controller.resources "defaultMemory" "32Mi") }}
+          {{- . | nindent 10 }}
           {{- end }}
           {{- with .Values.sidecars.csiProvisioner.securityContext }}
           securityContext:
@@ -225,8 +225,8 @@ spec:
             {{- with .Values.controller.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with default .Values.controller.resources .Values.sidecars.livenessProbe.resources }}
-          resources: {{ toYaml . | nindent 12 }}
+          {{- with include "aws-efs-csi-driver.resources" (dict "resources" .Values.sidecars.livenessProbe.resources "fallback" .Values.controller.resources "defaultMemory" "32Mi") }}
+          {{- . | nindent 10 }}
           {{- end }}
           {{- with .Values.sidecars.livenessProbe.securityContext }}
           securityContext:

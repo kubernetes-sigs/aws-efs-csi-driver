@@ -21,7 +21,9 @@ sidecars:
       repository: public.ecr.aws/csi-components/livenessprobe
       tag: v2.20.1-eksbuild.1
       pullPolicy: IfNotPresent
-    resources: {}
+    # Used in the controller and node pods. null: requests cpu 10m, memory 32Mi. {}: no requests.
+    # In the controller pod, both use controller.resources instead if that is set.
+    resources: null
     securityContext:
       readOnlyRootFilesystem: true
       allowPrivilegeEscalation: false
@@ -30,7 +32,8 @@ sidecars:
       repository: public.ecr.aws/csi-components/csi-node-driver-registrar
       tag: v2.18.1-eksbuild.1
       pullPolicy: IfNotPresent
-    resources: {}
+    # null: requests cpu 10m, memory 32Mi. {}: no requests.
+    resources: null
     securityContext:
       readOnlyRootFilesystem: true
       allowPrivilegeEscalation: false
@@ -50,7 +53,9 @@ sidecars:
       repository: public.ecr.aws/csi-components/csi-provisioner
       tag: v6.4.1-eksbuild.1
       pullPolicy: IfNotPresent
-    resources: {}
+    # null: requests cpu 10m, memory 32Mi. {}: no requests.
+    # Both use controller.resources instead if that is set.
+    resources: null
     securityContext:
       readOnlyRootFilesystem: true
       allowPrivilegeEscalation: false
@@ -136,18 +141,16 @@ controller:
   dnsPolicy: ClusterFirst
   dnsConfig: {}
   additionalLabels: {}
-  resources:
-    {}
-    # We usually recommend not to specify default resources and to leave this as a conscious
-    # choice for the user. This also increases chances charts run on environments with little
-    # resources, such as Minikube. If you do want to specify resources, uncomment the following
-    # lines, adjust them as necessary, and remove the curly braces after 'resources:'.
-    # limits:
-    #   cpu: 100m
-    #   memory: 128Mi
-    # requests:
-    #   cpu: 100m
-    #   memory: 128Mi
+  # Resources of the efs-plugin container, and of each controller sidecar that does not set its
+  # own sidecars.<name>.resources. null: efs-plugin requests cpu 10m, memory 40Mi. {}: no
+  # requests. Any other value replaces the default requests, for example:
+  #   resources:
+  #     requests:
+  #       cpu: 100m
+  #       memory: 128Mi
+  # With deleteAccessPointRootDir, set higher values here, and set the resources of the sidecars
+  # so that they do not get the same values. See docs/faq.md.
+  resources: null
   revisionHistoryLimit: 10
   nodeSelector: {}
   tolerations:
@@ -271,14 +274,14 @@ node:
   podLabels: {}
   podAnnotations: {}
   additionalLabels: {}
-  resources:
-    {}
-    # limits:
-    #   cpu: 100m
-    #   memory: 128Mi
-    # requests:
-    #   cpu: 100m
-    #   memory: 128Mi
+  # Resources of the efs-plugin container. null: requests cpu 10m, memory 64Mi. {}: no requests.
+  # Any other value replaces the default requests, for example:
+  #   resources:
+  #     requests:
+  #       cpu: 100m
+  #       memory: 1Gi
+  # Usage grows with the number of mounts and their traffic. See docs/faq.md.
+  resources: null
   revisionHistoryLimit: 10
   nodeSelector: {}
   tolerations:
