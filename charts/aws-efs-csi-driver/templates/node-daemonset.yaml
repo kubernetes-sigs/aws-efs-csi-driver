@@ -124,8 +124,6 @@ spec:
             {{- if .Values.useFIPS }}
             - name: AWS_USE_FIPS_ENDPOINT
               value: "true"
-            - name: GODEBUG
-              value: fips140=on
             {{- end }}
             {{- if .Values.node.serviceAccount.disableMutation }}
             - name: DISABLE_TAINT_WATCHER
@@ -133,8 +131,8 @@ spec:
             {{- end }}
             - name: PORT_RANGE_UPPER_BOUND
               value: "{{ .Values.portRangeUpperBound }}"
-            {{- with .Values.node.env }}
-            {{- toYaml . | nindent 12 }}
+            {{- with include "aws-efs-csi-driver.env" (dict "useFIPS" .Values.useFIPS "env" .Values.node.env) }}
+            {{- . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - name: kubelet-dir

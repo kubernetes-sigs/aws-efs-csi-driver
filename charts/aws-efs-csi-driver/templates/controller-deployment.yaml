@@ -122,13 +122,11 @@ spec:
             {{- if .Values.useFIPS }}
             - name: AWS_USE_FIPS_ENDPOINT
               value: "true"
-            - name: GODEBUG
-              value: fips140=on
             {{- end }}
             - name: PORT_RANGE_UPPER_BOUND
               value: "{{ .Values.portRangeUpperBound }}"
-            {{- with .Values.controller.env }}
-            {{- toYaml . | nindent 12 }}
+            {{- with include "aws-efs-csi-driver.env" (dict "useFIPS" .Values.useFIPS "env" .Values.controller.env) }}
+            {{- . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - name: socket-dir
@@ -196,12 +194,8 @@ spec:
           env:
             - name: ADDRESS
               value: /var/lib/csi/sockets/pluginproxy/csi.sock
-            {{- if .Values.useFIPS }}
-            - name: GODEBUG
-              value: fips140=on
-            {{- end }}
-            {{- with .Values.sidecars.csiProvisioner.env }}
-            {{- toYaml . | nindent 12 }}
+            {{- with include "aws-efs-csi-driver.env" (dict "useFIPS" .Values.useFIPS "env" .Values.sidecars.csiProvisioner.env) }}
+            {{- . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - name: socket-dir

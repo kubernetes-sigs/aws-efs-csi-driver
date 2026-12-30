@@ -119,3 +119,33 @@ resources:
   {{- toYaml . | nindent 2 }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Renders a container's user-supplied env list. When useFIPS is true, it also turns
+on fips140 in GODEBUG, merged into the user's GODEBUG value if there is one: two
+GODEBUG entries are rejected by server-side apply, which EKS add-ons use. Go uses
+the last value of a repeated setting, so the chart's fips140 goes last. The stricter
+fips140=only is kept if the user set it.
+Takes a dict: useFIPS, env.
+*/}}
+{{- define "aws-efs-csi-driver.env" -}}
+{{- $env := .env | default list -}}
+{{- if .useFIPS -}}
+{{- $godebug := "fips140=on" -}}
+{{- $rest := list -}}
+{{- range $env -}}
+{{- if ne .name "GODEBUG" -}}
+{{- $rest = append $rest . -}}
+{{- else if .valueFrom -}}
+{{- fail "GODEBUG must be set with value, not valueFrom, when useFIPS is true" -}}
+{{- else if .value -}}
+{{- $mode := ternary "only" "on" (contains "fips140=only" (toString .value)) -}}
+{{- $godebug = printf "%s,fips140=%s" .value $mode -}}
+{{- end -}}
+{{- end -}}
+{{- $env = append $rest (dict "name" "GODEBUG" "value" $godebug) -}}
+{{- end -}}
+{{- with $env -}}
+{{- toYaml . -}}
+{{- end -}}
+{{- end -}}
