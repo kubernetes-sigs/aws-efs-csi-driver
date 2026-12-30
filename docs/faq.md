@@ -5,6 +5,95 @@ The controller container has different memory / CPU requirements based on the wo
 
 Alternatively, if you would prefer not to allocate these resources to your controller container, we advise lowering concurrency by lowering the `--worker-threads` argument of the [external-provisioner](https://github.com/kubernetes-csi/external-provisioner).
 
+### Default resource requests for containers
+The Helm chart and the manifests in `deploy/kubernetes` set these resource requests:
+
+| Pod | Container | CPU | Memory | Helm value |
+|---|---|---|---|---|
+| `efs-csi-node` | `efs-plugin` | 10m | 64Mi | `node.resources` |
+| `efs-csi-node` | `csi-driver-registrar` | 10m | 32Mi | `sidecars.nodeDriverRegistrar.resources` |
+| `efs-csi-node` | `liveness-probe` | 10m | 32Mi | `sidecars.livenessProbe.resources` |
+| `efs-csi-controller` | `efs-plugin` | 10m | 40Mi | `controller.resources` |
+| `efs-csi-controller` | `csi-provisioner` | 10m | 32Mi | `sidecars.csiProvisioner.resources` |
+| `efs-csi-controller` | `liveness-probe` | 10m | 32Mi | `sidecars.livenessProbe.resources` |
+
+A request is the amount that Kubernetes reserves for the container on the node. No limits are set, so a container can use more than it requests.
+
+To change the requests, set the Helm value in a values file, for example `values.yaml`, and pass the file to Helm:
+```sh
+helm upgrade --install aws-efs-csi-driver aws-efs-csi-driver/aws-efs-csi-driver --namespace kube-system -f values.yaml
+```
+
+**Example: nodes with many mounts or heavy traffic.** Set `node.resources` to the usage you measure. The numbers here are only an example:
+```yaml
+node:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1536Mi
+```
+The default of 64Mi covers an estimated five idle mounts. Usage grows with the number of mounts and their traffic, and in our test stayed high after heavy traffic until the volumes were unmounted. In a stress test with driver v4.0.1, the container used about 85 MiB with 10 idle mounts, and about 1.1 GiB with 10 mounts that all read and wrote continuously.
+
+**Example: set a memory limit.** Your value replaces the whole default, so set the requests too:
+```yaml
+node:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 2Gi
+```
+Set the limit well above the usage you measure. A limit that is too low can cause [OOM kills under heavy writes](#efs-proxy-oomkilled-under-heavy-nfs-write-workloads).
+
+**Example: high values for the controller.** `csi-provisioner` and `liveness-probe` in the controller pod use `controller.resources` when you set it and do not set their own values. If you set high values, for example for `delete-access-point-root-dir`, also set the values of these two containers:
+```yaml
+controller:
+  resources:
+    requests:
+      cpu: 3000m
+      memory: 2560Mi
+sidecars:
+  csiProvisioner:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+  livenessProbe:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+```
+
+**Example: remove all default requests.** Set the values to `{}`:
+```yaml
+controller:
+  resources: {}
+node:
+  resources: {}
+sidecars:
+  csiProvisioner:
+    resources: {}
+  livenessProbe:
+    resources: {}
+  nodeDriverRegistrar:
+    resources: {}
+```
+On the command line, use `--set-json 'node.resources={}'`. `--set node.resources={}` does not work, because Helm reads `{}` there as a list.
+
+**Example: get the default requests when you upgrade from a chart without them.** `--reuse-values` keeps the empty values of the old chart, so the default requests are not set. Use `--reset-then-reuse-values` (Helm 3.14 or later) instead:
+```sh
+helm upgrade aws-efs-csi-driver aws-efs-csi-driver/aws-efs-csi-driver --namespace kube-system --reset-then-reuse-values
+```
+This keeps the values that you set yourself, including `{}`. To replace a `{}` with the default request, set it to `null`, for example by adding `--set node.resources=null`.
+
+**Before you upgrade.** Charts without default requests could place the driver on a node with no unreserved CPU or memory. The default requests change the QoS class of the driver pods from BestEffort to Burstable. With requests, the scheduler can evict lower-priority pods to make room, or leave the driver pod `Pending`. While `efs-csi-node` is `Pending`, new EFS mounts on that node fail and existing mounts can hang. Check the unreserved CPU and memory of your nodes:
+```sh
+kubectl describe nodes | grep -A 5 "Allocated resources"
+```
+Each node needs 30m of CPU and 128Mi of memory for the `efs-csi-node` pod. Each `efs-csi-controller` pod needs 30m and 104Mi. If there is not enough, set lower requests or `{}`. For `efs-csi-node` only, you can instead use the `OnDelete` [update strategy](#update-strategy).
+
 ## Timeouts
 For most highly concurrent workloads, we recommend increasing the default timeout argument set in the [external-provisioner](https://github.com/kubernetes-csi/external-provisioner) from 15 seconds to 60 seconds. This will avoid provisioning failures due to throttling and resource contention in the controller container. 
 

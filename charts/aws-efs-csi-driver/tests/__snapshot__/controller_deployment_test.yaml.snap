@@ -53,6 +53,10 @@ renders a deployment with the default values:
                 - containerPort: 9909
                   name: healthz
                   protocol: TCP
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 40Mi
               securityContext:
                 privileged: true
               volumeMounts:
@@ -74,6 +78,10 @@ renders a deployment with the default values:
               image: public.ecr.aws/csi-components/csi-provisioner:v0.0.0
               imagePullPolicy: IfNotPresent
               name: csi-provisioner
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
@@ -86,6 +94,10 @@ renders a deployment with the default values:
               image: public.ecr.aws/csi-components/livenessprobe:v0.0.0
               imagePullPolicy: IfNotPresent
               name: liveness-probe
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true

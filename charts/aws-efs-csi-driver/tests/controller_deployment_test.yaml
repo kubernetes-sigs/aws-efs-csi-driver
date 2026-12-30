@@ -380,6 +380,98 @@ tests:
             requests:
               cpu: 10m
 
+  - it: requests resources on every container by default
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 40Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+
+  - it: replaces a sidecar's default requests
+    set:
+      sidecars:
+        csiProvisioner:
+          resources:
+            limits:
+              memory: 20Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].resources
+          value:
+            limits:
+              memory: 20Mi
+
+  - it: removes a sidecar's default requests with {}
+    set:
+      sidecars:
+        csiProvisioner:
+          resources: {}
+        livenessProbe:
+          resources: {}
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].resources
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+
+  - it: removes all default requests when controller.resources is {}
+    set:
+      controller:
+        resources: {}
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].resources
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].resources
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+
+  - it: uses controller.resources when a sidecar sets {}
+    set:
+      controller:
+        resources:
+          requests:
+            cpu: 100m
+      sidecars:
+        csiProvisioner:
+          resources: {}
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].resources
+          value:
+            requests:
+              cpu: 100m
+
+  - it: treats null as unset
+    set:
+      controller:
+        resources:
+          requests:
+            cpu: 100m
+      sidecars:
+        csiProvisioner:
+          resources: null
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].resources
+          value:
+            requests:
+              cpu: 100m
+
   - it: renders readiness and startup probes when configured
     set:
       controller:

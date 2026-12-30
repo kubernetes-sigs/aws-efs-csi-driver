@@ -165,8 +165,8 @@ spec:
           startupProbe:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with .Values.node.resources }}
-          resources: {{ toYaml . | nindent 12 }}
+          {{- with include "aws-efs-csi-driver.resources" (dict "resources" .Values.node.resources "defaultMemory" "64Mi") }}
+          {{- . | nindent 10 }}
           {{- end }}
         - name: csi-driver-registrar
           image: {{ printf "%s:%s" .Values.sidecars.nodeDriverRegistrar.image.repository .Values.sidecars.nodeDriverRegistrar.image.tag }}
@@ -208,8 +208,8 @@ spec:
               port: {{ .Values.sidecars.nodeDriverRegistrar.healthPort }}
             {{- toYaml .Values.sidecars.nodeDriverRegistrar.livenessProbe | nindent 12 }}
           {{- end }}
-          {{- with .Values.sidecars.nodeDriverRegistrar.resources }}
-          resources: {{ toYaml . | nindent 12 }}
+          {{- with include "aws-efs-csi-driver.resources" (dict "resources" .Values.sidecars.nodeDriverRegistrar.resources "defaultMemory" "32Mi") }}
+          {{- . | nindent 10 }}
           {{- end }}
           {{- with .Values.sidecars.nodeDriverRegistrar.securityContext }}
           securityContext:
@@ -225,8 +225,8 @@ spec:
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
-          {{- with .Values.sidecars.livenessProbe.resources }}
-          resources: {{ toYaml . | nindent 12 }}
+          {{- with include "aws-efs-csi-driver.resources" (dict "resources" .Values.sidecars.livenessProbe.resources "defaultMemory" "32Mi") }}
+          {{- . | nindent 10 }}
           {{- end }}
           {{- with .Values.sidecars.livenessProbe.securityContext }}
           securityContext:

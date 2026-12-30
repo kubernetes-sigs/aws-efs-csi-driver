@@ -148,9 +148,10 @@ func setupEndpointFileSystems(fileSystems map[util.FileSystemType]*endpointFileS
 			defer wg.Done()
 			defer ginkgo.GinkgoRecover()
 			opts := CreateOptions{
-				Name:          "efs-csi-e2e-endpoint",
-				ClusterName:   ClusterName,
-				CreationToken: ClusterName + "-endpoint",
+				Name:        "efs-csi-e2e-endpoint",
+				ClusterName: ClusterName,
+				// Part of the S3 bucket name, which can have at most 63 characters.
+				CreationToken: ClusterName + "-ep",
 			}
 			ginkgo.By(fmt.Sprintf("Creating %s file system with no mount targets in region %q", fs.fsType, Region))
 			if fs.fsType == util.FileSystemTypeEFS {
