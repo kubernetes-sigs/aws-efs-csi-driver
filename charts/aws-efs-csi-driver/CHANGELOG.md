@@ -1,4 +1,6 @@
 # Helm chart
+# v5.0.2
+* Bump app/driver version to `v4.0.2`
 # v5.0.1
 * Bump app/driver version to `v4.0.1`
 # v5.0.0
