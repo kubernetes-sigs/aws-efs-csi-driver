@@ -30,7 +30,9 @@ ADD . .
 ARG client_source=k8s
 ENV EFS_CLIENT_SOURCE=$client_source
 
-RUN OS=${TARGETOS} ARCH=${TARGETARCH} make $TARGETOS/$TARGETARCH
+# Link the latest CMVP-certified Go Cryptographic Module known to this Go release.
+# FIPS mode stays off unless GODEBUG=fips140=on is set at runtime; see docs/fips.md.
+RUN OS=${TARGETOS} ARCH=${TARGETARCH} GOFIPS140=certified make $TARGETOS/$TARGETARCH
 
 FROM public.ecr.aws/eks-distro-build-tooling/python:3.11-gcc-al23 as rpm-provider
 
@@ -133,5 +135,9 @@ COPY THIRD-PARTY /
 
 # Create a symbolic link for stunnel5 to stunnel (for backward compatibility)
 RUN if [ -f /usr/bin/stunnel ]; then ln -s /usr/bin/stunnel /usr/bin/stunnel5; fi
+
+# A GOFIPS140 build turns FIPS mode on by default. Keep it off unless the user opts in
+# (the Helm chart sets GODEBUG=fips140=on when useFIPS is true).
+ENV GODEBUG=fips140=off
 
 ENTRYPOINT ["/bin/aws-efs-csi-driver"]

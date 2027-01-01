@@ -230,6 +230,36 @@ tests:
           content:
             name: FOO
             value: bar
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+
+  - it: does not set GODEBUG on any container when useFIPS is false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
 
   - it: exposes metrics and prometheus annotations when enableMetrics is true
     set:
@@ -577,3 +607,41 @@ tests:
           content:
             name: extra
             mountPath: /extra
+
+  - it: merges fips140=on into a GODEBUG set in controller.env
+    set:
+      useFIPS: true
+      controller.env:
+        - name: GODEBUG
+          value: tlsmlkem=0
+        - name: FOO
+          value: bar
+    asserts:
+      # equal checks every match, so it also fails on a second GODEBUG entry.
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env[?(@.name == "GODEBUG")].value
+          value: tlsmlkem=0,fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: FOO
+            value: bar
+
+  - it: merges fips140=on into a GODEBUG set in sidecars.csiProvisioner.env
+    set:
+      useFIPS: true
+      sidecars.csiProvisioner.env:
+        - name: GODEBUG
+          value: tlsmlkem=0
+        - name: FOO
+          value: bar
+    asserts:
+      # equal checks every match, so it also fails on a second GODEBUG entry.
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].env[?(@.name == "GODEBUG")].value
+          value: tlsmlkem=0,fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "csi-provisioner")].env
+          content:
+            name: FOO
+            value: bar

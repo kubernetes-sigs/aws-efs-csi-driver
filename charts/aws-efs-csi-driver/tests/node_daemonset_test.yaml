@@ -114,7 +114,7 @@ tests:
             name: DISABLE_TAINT_WATCHER
             value: "true"
 
-  - it: adds the FIPS endpoint env variable when useFIPS is true
+  - it: adds the FIPS env variables to every container when useFIPS is true
     set:
       useFIPS: true
     asserts:
@@ -123,6 +123,36 @@ tests:
           content:
             name: AWS_USE_FIPS_ENDPOINT
             value: "true"
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+
+  - it: does not set GODEBUG on any container when useFIPS is false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notContains:
+          path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].env
+          content:
+            name: GODEBUG
+            value: fips140=on
+      - notExists:
+          path: spec.template.spec.containers[?(@.name == "liveness-probe")].env
 
   - it: derives every kubelet path from node.kubeletPath
     set:
@@ -479,3 +509,68 @@ tests:
           path: spec.template.spec.containers[?(@.name == "csi-driver-registrar")].resources
       - notExists:
           path: spec.template.spec.containers[?(@.name == "liveness-probe")].resources
+
+  - it: merges fips140=on into a GODEBUG set in node.env
+    set:
+      useFIPS: true
+      node.env:
+        - name: GODEBUG
+          value: tlsmlkem=0
+        - name: FOO
+          value: bar
+    asserts:
+      # equal checks every match, so it also fails on a second GODEBUG entry.
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env[?(@.name == "GODEBUG")].value
+          value: tlsmlkem=0,fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: FOO
+            value: bar
+
+  - it: puts fips140=on after a fips140=off set in node.env
+    set:
+      useFIPS: true
+      node.env:
+        - name: GODEBUG
+          value: fips140=off
+        - name: FOO
+          value: bar
+    asserts:
+      # equal checks every match, so it also fails on a second GODEBUG entry.
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env[?(@.name == "GODEBUG")].value
+          value: fips140=off,fips140=on
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: FOO
+            value: bar
+
+  - it: keeps a stricter fips140=only set in node.env
+    set:
+      useFIPS: true
+      node.env:
+        - name: GODEBUG
+          value: tlsmlkem=0,fips140=only
+        - name: FOO
+          value: bar
+    asserts:
+      # equal checks every match, so it also fails on a second GODEBUG entry.
+      - equal:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env[?(@.name == "GODEBUG")].value
+          value: tlsmlkem=0,fips140=only,fips140=only
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "efs-plugin")].env
+          content:
+            name: FOO
+            value: bar
+
+  - it: rejects a GODEBUG set with valueFrom when useFIPS is true
+    set:
+      useFIPS: true
+      node.env: [{name: GODEBUG, valueFrom: {fieldRef: {fieldPath: metadata.name}}}]
+    asserts:
+      - failedTemplate:
+          errorMessage: GODEBUG must be set with value, not valueFrom, when useFIPS is true
